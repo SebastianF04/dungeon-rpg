@@ -2,10 +2,10 @@
 
 A small top-down action RPG in C++20 and [raylib](https://www.raylib.com) 6.2. In progress.
 
-**Working now:** three levels loaded from text files, each with more slimes than the last.
-Clear a level and you choose more health or more damage, but the slimes get the same kind
-of upgrade. Slimes chase and hurt you, sword slimes swing back, and there are death and win
-screens and a debug overlay.
+**Working now:** three levels, each with more slimes than the last. Kill every slime to
+clear a level, and clear all three to win. Between levels you choose more health or more
+damage, but the slimes get the same kind of upgrade. Plain slimes hurt you by touch, and
+sword slimes swing back too.
 
 ## Build and run (macOS)
 
@@ -17,8 +17,16 @@ make run     # build and play
 make test    # logic tests with address and undefined-behaviour sanitizers
 ```
 
-Move with WASD or the arrow keys and attack with Space. Between levels, press
-1 or 2 to pick an upgrade. After dying, R or Enter retries the level with your upgrades. Tab toggles the debug overlay, Esc quits.
+| Key | What it does |
+|---|---|
+| WASD or arrow keys | Move |
+| Space | Attack |
+| 1 or 2 | Pick more health or more damage between levels |
+| R or Enter | Retry the level after dying (you keep your upgrades), or start again after winning |
+| Tab | Show or hide the debug overlay |
+| Esc | Quit |
+
+You have 7 hearts at first, and every level starts at full health.
 
 ## How it fits together
 
@@ -44,8 +52,9 @@ Move with WASD or the arrow keys and attack with Space. Between levels, press
   tile crossed stops fast objects passing through walls.
 - **One swing, one hit.** The sword is a box that exists for 0.15 s. A slime that is hit
   can't be hit again for 0.2 s, and the next swing comes 0.35 s after the last.
-- **Getting hurt.** A slime's touch costs one heart and pushes you away, then you can't
-  be hurt for a second. A slime that is still stunned from your sword can't hurt you.
+- **Getting hurt.** A slime's touch or sword costs one heart, or more after damage upgrades,
+  and pushes you away. Then you can't be hurt for a second. A slime that is still stunned
+  from your sword can't hurt you.
 - **Sword slimes warn you.** They stop, raise the sword for 0.45 s with their aim fixed,
   swing, then rest for 0.6 s. Step back during the warning, or hit first to cancel it.
 - **The screen follows from the world.** `Campaign::phase` works out playing, dead, choosing
