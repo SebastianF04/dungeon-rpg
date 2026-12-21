@@ -1,0 +1,39 @@
+#pragma once
+
+#include "Geometry.h"
+
+#include <filesystem>
+#include <istream>
+#include <vector>
+
+enum class Tile { Floor, Wall, Water };
+
+// A grid of tiles loaded from a text file:
+//   #  wall     .  floor     ~  water (blocks movement)     @  player spawn
+//   s  slime spawn
+class TileMap {
+public:
+    static constexpr int kTileSize = 32;
+
+    // Both throw std::runtime_error naming the line and column of a mistake.
+    static TileMap fromFile(const std::filesystem::path& path);
+    static TileMap fromStream(std::istream& in);
+
+    int width() const { return width_; }
+    int height() const { return height_; }
+
+    // Anything outside the map counts as Wall, so nothing can leave it.
+    Tile at(int col, int row) const;
+    bool isSolid(int col, int row) const { return at(col, row) != Tile::Floor; }
+
+    // World position of the centre of the spawn tile.
+    Vec2 playerSpawn() const { return playerSpawn_; }
+    const std::vector<Vec2>& enemySpawns() const { return enemySpawns_; }
+
+private:
+    int width_ = 0;
+    int height_ = 0;
+    std::vector<Tile> tiles_;  // row-major
+    Vec2 playerSpawn_;
+    std::vector<Vec2> enemySpawns_;
+};

@@ -1,0 +1,78 @@
+#include "Game.h"
+
+#include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <string_view>
+
+namespace {
+
+// Found relative to the executable, so any working directory is fine: beside it
+// in a release folder, or one level up when running from build/.
+std::filesystem::path assetDir() {
+    const std::filesystem::path exeDir = GetApplicationDirectory();
+    const std::filesystem::path beside = exeDir / "assets";
+    return std::filesystem::exists(beside) ? beside : exeDir / ".." / "assets";
+}
+
+void drawFrame(const Game& game) {
+    BeginDrawing();
+    game.draw();
+    EndDrawing();
+}
+
+// Walks right into the first slime and swings, then stands still until it kills
+// the player. Saves smoke-swing.png and smoke-death.png in the working directory
+// and exits. A quick check that the real window works.
+void runSmokeTest(Game& game) {
+    game.setDebug(true);
+    for (int frame = 0; frame < 52; ++frame) {
+        game.update(FixedTimestep::kStep, PlayerInput{.move = {1.0f, 0.0f}, .attack = frame == 46});
+        drawFrame(game);
+    }
+    TakeScreenshot("smoke-swing.png");
+
+    // Not drawn, so it takes no time. The limit is a minute of game time.
+    for (int step = 0; step < 3600 && !game.isPlayerDead(); ++step) {
+        game.update(FixedTimestep::kStep, PlayerInput{});
+    }
+    // Twice, because TakeScreenshot can return the frame before the last one.
+    drawFrame(game);
+    drawFrame(game);
+    TakeScreenshot("smoke-death.png");
+}
+
+void runGame(Game& game) {
+    while (!WindowShouldClose()) {
+        game.handleKeys();
+        game.update(static_cast<double>(GetFrameTime()), Game::readKeyboard());
+        drawFrame(game);
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const bool smokeTest = argc > 1 && std::string_view(argv[1]) == "--smoke-test";
+
+    try {
+        // Load before opening the window, so a bad map fails with a clear message.
+        Game game(TileMap::fromFile(assetDir() / "maps" / "dungeon.txt"));
+
+        SetTraceLogLevel(LOG_WARNING);
+        // No FLAG_WINDOW_HIGHDPI: on Retina screens raylib 6.2 drops the display
+        // scale inside BeginMode2D, which draws the world at half size.
+        SetConfigFlags(FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE);
+        InitWindow(1280, 720, "Dungeon");
+        if (!IsWindowReady()) {
+            std::fprintf(stderr, "error: could not open a window\n");
+            return 1;
+        }
+        smokeTest ? runSmokeTest(game) : runGame(game);
+        CloseWindow();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+    return 0;
+}
