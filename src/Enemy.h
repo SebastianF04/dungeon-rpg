@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Geometry.h"
+#include "Stats.h"
 #include "TileMap.h"
 
 #include <optional>
@@ -13,8 +14,6 @@ public:
     static constexpr float kSize = 20.0f;
     static constexpr float kSpeed = 70.0f;           // px/s, much slower than the player
     static constexpr float kSightRange = 180.0f;     // px, centre to centre
-    static constexpr int kMaxHealth = 3;
-    static constexpr int kTouchDamage = 1;
     static constexpr float kHurtTime = 0.2f;         // seconds stunned and unhittable
     static constexpr float kKnockbackSpeed = 260.0f; // px/s, fades out over kHurtTime
 
@@ -24,11 +23,10 @@ public:
     static constexpr float kWindUpTime = 0.45f;
     static constexpr float kSwingTime = 0.15f;
     static constexpr float kRecoverTime = 0.6f;
-    static constexpr int kSwordDamage = 1;
     static constexpr float kSwordOffset = 22.0f;  // hitbox: a square this far in front
     static constexpr float kSwordSize = 28.0f;
 
-    explicit Enemy(Vec2 center, EnemyKind kind = EnemyKind::Slime);
+    explicit Enemy(Vec2 center, EnemyKind kind = EnemyKind::Slime, Stats stats = kEnemyBase);
 
     void update(Rect target, const TileMap& map, float dt);
 
@@ -36,11 +34,16 @@ public:
     // Ignored while still hurt, which is what makes one swing count as one hit.
     void takeHit(int damage, Vec2 direction);
 
+    // Moves it aside without affecting what it is doing. Walls still stop it.
+    void push(Vec2 delta, const TileMap& map);
+
     EnemyKind kind() const { return kind_; }
     Rect hitbox() const { return box_; }
     Vec2 center() const { return centerOf(box_); }
     Vec2 aim() const { return aim_; }  // unit vector; fixed once an attack starts
     int health() const { return health_; }
+    int maxHealth() const { return stats_.maxHealth; }
+    int damage() const { return stats_.damage; }  // by touch or by sword
     bool isDead() const { return health_ <= 0; }
     bool isHurt() const { return state_ == State::Hurt; }
     bool isWindingUp() const { return state_ == State::WindUp; }
@@ -59,9 +62,10 @@ private:
     Vec2 chase(Rect target);  // returns the velocity, or starts an attack
 
     EnemyKind kind_;
+    Stats stats_;
     Rect box_;
     Vec2 previousCenter_;
-    int health_ = kMaxHealth;
+    int health_;
     State state_ = State::Chase;
     float stateLeft_ = 0.0f;  // seconds left in a timed state
     Vec2 aim_{0.0f, 1.0f};

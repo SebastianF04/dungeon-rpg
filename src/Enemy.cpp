@@ -4,8 +4,12 @@
 
 #include <algorithm>
 
-Enemy::Enemy(Vec2 center, EnemyKind kind)
-    : kind_(kind), box_(squareAt(center, kSize)), previousCenter_(center) {}
+Enemy::Enemy(Vec2 center, EnemyKind kind, Stats stats)
+    : kind_(kind),
+      stats_(stats),
+      box_(squareAt(center, kSize)),
+      previousCenter_(center),
+      health_(stats.maxHealth) {}
 
 void Enemy::update(Rect target, const TileMap& map, float dt) {
     previousCenter_ = this->center();
@@ -54,10 +58,12 @@ void Enemy::enterNextState() {
 
 void Enemy::takeHit(int damage, Vec2 direction) {
     if (isHurt()) return;
-    health_ -= damage;
+    health_ = std::max(0, health_ - damage);
     knockback_ = direction;
     enter(State::Hurt, kHurtTime);
 }
+
+void Enemy::push(Vec2 delta, const TileMap& map) { box_ = moveAndCollide(box_, delta, map).box; }
 
 std::optional<Rect> Enemy::swordHitbox() const {
     if (!isSwinging()) return std::nullopt;

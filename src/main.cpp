@@ -4,6 +4,7 @@
 #include <exception>
 #include <filesystem>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -19,6 +20,14 @@ void drawFrame(const Game& game) {
     BeginDrawing();
     game.draw();
     EndDrawing();
+}
+
+std::vector<TileMap> loadLevels() {
+    std::vector<TileMap> levels;
+    for (const char* name : {"level1.txt", "level2.txt", "level3.txt"}) {
+        levels.push_back(TileMap::fromFile(assetDir() / "maps" / name));
+    }
+    return levels;
 }
 
 // Walks right into the first slime and swings, then stands still until it kills
@@ -57,7 +66,7 @@ int main(int argc, char** argv) {
 
     try {
         // Load before opening the window, so a bad map fails with a clear message.
-        Game game(TileMap::fromFile(assetDir() / "maps" / "dungeon.txt"));
+        Game game(loadLevels());
 
         SetTraceLogLevel(LOG_WARNING);
         // No FLAG_WINDOW_HIGHDPI: on Retina screens raylib 6.2 drops the display
@@ -68,6 +77,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "error: could not open a window\n");
             return 1;
         }
+        SetWindowMinSize(760, 480);  // the upgrade screen needs this much
         smokeTest ? runSmokeTest(game) : runGame(game);
         CloseWindow();
     } catch (const std::exception& e) {

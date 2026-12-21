@@ -80,6 +80,22 @@ void drawCenteredText(const char* text, int y, int fontSize, Color color) {
     DrawText(text, (GetScreenWidth() - MeasureText(text, fontSize)) / 2, y, fontSize, color);
 }
 
+// Dims the frozen level so that the text of a screen stands out.
+void drawBackdrop(Color color) { DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), color); }
+
+constexpr int kCardWidth = 340;
+constexpr int kCardHeight = 170;
+
+// One choice on the upgrade screen. The two lines say what it does to each side.
+void drawCard(int x, int y, const char* title, Color color, const char* you, const char* slimes) {
+    DrawRectangle(x, y, kCardWidth, kCardHeight, Color{34, 30, 48, 255});
+    DrawRectangleLinesEx({static_cast<float>(x), static_cast<float>(y), kCardWidth, kCardHeight}, 3.0f,
+                         color);
+    DrawText(title, x + 20, y + 20, 30, color);
+    DrawText(you, x + 20, y + 78, 20, RAYWHITE);
+    DrawText(slimes, x + 20, y + 116, 20, kWarning);
+}
+
 // Keeps the view inside the map on one axis, or centres a map smaller than it.
 float clampView(float target, float viewSize, float mapSize) {
     if (mapSize <= viewSize) return mapSize / 2;
@@ -88,7 +104,7 @@ float clampView(float target, float viewSize, float mapSize) {
 
 }  // namespace
 
-Game::Game(TileMap map) : world_(std::move(map)) {}
+Game::Game(std::vector<TileMap> levels) : campaign_(std::move(levels)) {}
 
 PlayerInput Game::readKeyboard() {
     PlayerInput input;
@@ -102,20 +118,37 @@ PlayerInput Game::readKeyboard() {
 
 void Game::handleKeys() {
     if (IsKeyPressed(KEY_TAB)) debug_ = !debug_;
-    // Not Space: a player mashing attack would skip the death screen.
-    if (isPlayerDead() && (IsKeyPressed(KEY_R) || IsKeyPressed(KEY_ENTER))) world_.restart();
+
+    // Never Space: a player still mashing attack would skip the screen.
+    const bool again = IsKeyPressed(KEY_R) || IsKeyPressed(KEY_ENTER);
+    switch (campaign_.phase()) {
+        case Campaign::Phase::Playing: break;
+        case Campaign::Phase::Dead:
+            if (again) campaign_.retryLevel();
+            break;
+        case Campaign::Phase::ChoosingUpgrade:
+            if (IsKeyPressed(KEY_ONE) || IsKeyPressed(KEY_KP_1)) {
+                campaign_.choose(Upgrade::Health);
+            } else if (IsKeyPressed(KEY_TWO) || IsKeyPressed(KEY_KP_2)) {
+                campaign_.choose(Upgrade::Damage);
+            }
+            break;
+        case Campaign::Phase::Won:
+            if (again) campaign_.newGame();
+            break;
+    }
 }
 
 Camera2D Game::camera() const {
     const float screenW = static_cast<float>(GetScreenWidth());
     const float screenH = static_cast<float>(GetScreenHeight());
-    const Vec2 focus = world_.player().renderCenter(world_.alpha());
+    const Vec2 focus = world().player().renderCenter(world().alpha());
 
     Camera2D cam{};
     cam.zoom = kZoom;
     cam.offset = {screenW / 2, screenH / 2};
-    cam.target = {clampView(focus.x, screenW / kZoom, static_cast<float>(world_.map().width() * kTile)),
-                  clampView(focus.y, screenH / kZoom, static_cast<float>(world_.map().height() * kTile))};
+    cam.target = {clampView(focus.x, screenW / kZoom, static_cast<float>(world().map().width() * kTile)),
+                  clampView(focus.y, screenH / kZoom, static_cast<float>(world().map().height() * kTile))};
     return cam;
 }
 
@@ -130,21 +163,25 @@ void Game::draw() const {
     EndMode2D();
 
     drawHearts();
+    drawLevelStatus();
     if (debug_) drawDebugText();
-    if (isPlayerDead()) {
-        drawDeathScreen();
-    } else {
-        DrawText("WASD / arrows: move    Space: attack    Tab: debug    Esc: quit", 12,
-                 GetScreenHeight() - 28, 18, Fade(RAYWHITE, 0.7f));
+    switch (campaign_.phase()) {
+        case Campaign::Phase::Playing:
+            DrawText("WASD / arrows: move    Space: attack    Tab: debug    Esc: quit", 12,
+                     GetScreenHeight() - 28, 18, Fade(RAYWHITE, 0.7f));
+            break;
+        case Campaign::Phase::Dead: drawDeathScreen(); break;
+        case Campaign::Phase::ChoosingUpgrade: drawUpgradeScreen(); break;
+        case Campaign::Phase::Won: drawWinScreen(); break;
     }
 }
 
 void Game::drawMap() const {
-    for (int row = 0; row < world_.map().height(); ++row) {
-        for (int col = 0; col < world_.map().width(); ++col) {
+    for (int row = 0; row < world().map().height(); ++row) {
+        for (int col = 0; col < world().map().width(); ++col) {
             const int x = col * kTile;
             const int y = row * kTile;
-            switch (world_.map().at(col, row)) {
+            switch (world().map().at(col, row)) {
                 case Tile::Floor:
                     DrawRectangle(x, y, kTile, kTile, (row + col) % 2 == 0 ? kFloorA : kFloorB);
                     break;
@@ -154,7 +191,7 @@ void Game::drawMap() const {
                 case Tile::Wall:
                     DrawRectangle(x, y, kTile, kTile, kWallTop);
                     // A darker front face where the wall meets open space below.
-                    if (world_.map().at(col, row + 1) != Tile::Wall) {
+                    if (world().map().at(col, row + 1) != Tile::Wall) {
                         DrawRectangle(x, y + kTile / 2, kTile, kTile / 2, kWallFace);
                     }
                     break;
@@ -164,8 +201,8 @@ void Game::drawMap() const {
 }
 
 void Game::drawEnemies() const {
-    for (const Enemy& enemy : world_.enemies()) {
-        const Vec2 center = enemy.renderCenter(world_.alpha());
+    for (const Enemy& enemy : world().enemies()) {
+        const Vec2 center = enemy.renderCenter(world().alpha());
         const float radius = Enemy::kSize / 2;
 
         const bool hasSword = enemy.kind() == EnemyKind::SwordSlime;
@@ -177,8 +214,8 @@ void Game::drawEnemies() const {
         DrawCircleV(toRaylib(center + Vec2{3.5f, -1.0f}), 2.0f, kEye);
 
         // Health bar, once it has been hit.
-        if (enemy.health() < Enemy::kMaxHealth) {
-            const float left = static_cast<float>(enemy.health()) / Enemy::kMaxHealth;
+        if (enemy.health() < enemy.maxHealth()) {
+            const float left = static_cast<float>(enemy.health()) / static_cast<float>(enemy.maxHealth());
             const Vector2 corner{center.x - radius, center.y - radius - 7};
             DrawRectangleV(corner, {Enemy::kSize, 3}, Fade(BLACK, 0.6f));
             DrawRectangleV(corner, {Enemy::kSize * left, 3}, RED);
@@ -188,16 +225,16 @@ void Game::drawEnemies() const {
 
 // After every body, so that nobody standing in front can hide the warning.
 void Game::drawEnemySwords() const {
-    for (const Enemy& enemy : world_.enemies()) {
+    for (const Enemy& enemy : world().enemies()) {
         if (enemy.kind() == EnemyKind::SwordSlime) {
-            drawEnemySword(enemy, enemy.renderCenter(world_.alpha()));
+            drawEnemySword(enemy, enemy.renderCenter(world().alpha()));
         }
     }
 }
 
 void Game::drawPlayer() const {
-    const Player& player = world_.player();
-    const Vec2 center = player.renderCenter(world_.alpha());
+    const Player& player = world().player();
+    const Vec2 center = player.renderCenter(world().alpha());
     const Vec2 facing = player.facing();
     const Vec2 side{-facing.y, facing.x};
     const float radius = Player::kSize / 2;
@@ -214,10 +251,10 @@ void Game::drawPlayer() const {
 }
 
 void Game::drawDebugWorld() const {
-    const Player& player = world_.player();
-    for (int row = 0; row < world_.map().height(); ++row) {
-        for (int col = 0; col < world_.map().width(); ++col) {
-            if (world_.map().isSolid(col, row)) {
+    const Player& player = world().player();
+    for (int row = 0; row < world().map().height(); ++row) {
+        for (int col = 0; col < world().map().width(); ++col) {
+            if (world().map().isSolid(col, row)) {
                 const Rectangle tile{static_cast<float>(col * kTile), static_cast<float>(row * kTile),
                                      static_cast<float>(kTile), static_cast<float>(kTile)};
                 DrawRectangleLinesEx(tile, 0.5f, Fade(RED, 0.5f));
@@ -228,7 +265,7 @@ void Game::drawDebugWorld() const {
     // drawn body, which is blended between the last two steps.
     drawOutline(player.hitbox(), GREEN);
     if (const auto sword = player.swordHitbox()) drawOutline(*sword, ORANGE);
-    for (const Enemy& enemy : world_.enemies()) {
+    for (const Enemy& enemy : world().enemies()) {
         drawOutline(enemy.hitbox(), RED);
         if (const auto sword = enemy.swordHitbox()) drawOutline(*sword, ORANGE);
         DrawCircleLinesV(toRaylib(enemy.center()), Enemy::kSightRange, Fade(RED, 0.6f));
@@ -237,25 +274,76 @@ void Game::drawDebugWorld() const {
 }
 
 void Game::drawHearts() const {
-    constexpr float kSize = 26.0f;
-    for (int i = 0; i < Player::kMaxHealth; ++i) {
-        const Vector2 corner{12.0f + static_cast<float>(i) * (kSize + 6), 12.0f};
-        drawHeart(corner, kSize, i < world_.player().health() ? kHeart : kHeartEmpty);
+    constexpr int kSize = 26;
+    constexpr int kTop = 12;
+    const Player& player = world().player();
+    for (int i = 0; i < player.maxHealth() / kHealthPerHeart; ++i) {
+        const int left = 12 + i * (kSize + 6);
+        const Vector2 corner{static_cast<float>(left), static_cast<float>(kTop)};
+        const int filled = player.health() - i * kHealthPerHeart;  // of this heart
+
+        drawHeart(corner, kSize, filled >= kHealthPerHeart ? kHeart : kHeartEmpty);
+        if (filled == 1) {  // half: a full heart, cut off down the middle
+            BeginScissorMode(left, kTop, kSize / 2, kSize);
+            drawHeart(corner, kSize, kHeart);
+            EndScissorMode();
+        }
     }
 }
 
+void Game::drawLevelStatus() const {
+    const auto drawRight = [](const char* text, int y) {
+        DrawText(text, GetScreenWidth() - MeasureText(text, 22) - 14, y, 22, RAYWHITE);
+    };
+    drawRight(TextFormat("Level %d of %d", campaign_.levelNumber(), campaign_.levelCount()), 12);
+    drawRight(TextFormat("Slimes left: %d", static_cast<int>(world().enemies().size())), 40);
+}
+
 void Game::drawDeathScreen() const {
-    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Color{40, 6, 14, 190});
+    drawBackdrop({40, 6, 14, 190});
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("You died", middle - 70, 72, kHeart);
     drawCenteredText("R or Enter: try again    Esc: quit", middle + 24, 24, RAYWHITE);
 }
 
+void Game::drawUpgradeScreen() const {
+    drawBackdrop({12, 10, 24, 200});
+    const int middle = GetScreenHeight() / 2;
+    drawCenteredText(TextFormat("Level %d cleared", campaign_.levelNumber()), middle - 190, 52, RAYWHITE);
+    drawCenteredText("Press 1 or 2. The slimes get the same kind of upgrade.", middle - 116, 22,
+                     RAYWHITE);
+
+    const auto hearts = [](int health) { return static_cast<double>(health) / kHealthPerHeart; };
+    const Upgrades& now = campaign_.upgrades();
+    const Upgrades health = now.with(Upgrade::Health);
+    const Upgrades damage = now.with(Upgrade::Damage);
+    constexpr int kGap = 30;
+    const int left = GetScreenWidth() / 2 - kCardWidth - kGap / 2;
+    const int top = middle - 60;
+
+    drawCard(left, top, "1  More health", kHeart,
+             TextFormat("You: %g -> %g hearts", hearts(now.player().maxHealth),
+                        hearts(health.player().maxHealth)),
+             TextFormat("Slimes: %d -> %d health", now.enemy().maxHealth, health.enemy().maxHealth));
+    drawCard(left + kCardWidth + kGap, top, "2  More damage", kBlade,
+             TextFormat("Your hits: %d -> %d damage", now.player().damage, damage.player().damage),
+             TextFormat("Slime hits: %g -> %g hearts", hearts(now.enemy().damage),
+                        hearts(damage.enemy().damage)));
+}
+
+void Game::drawWinScreen() const {
+    drawBackdrop({8, 26, 22, 200});
+    const int middle = GetScreenHeight() / 2;
+    drawCenteredText("You won!", middle - 90, 72, kWarning);
+    drawCenteredText(TextFormat("All %d levels cleared", campaign_.levelCount()), middle, 28, RAYWHITE);
+    drawCenteredText("R or Enter: play again    Esc: quit", middle + 50, 24, RAYWHITE);
+}
+
 void Game::drawDebugText() const {
-    const Player& player = world_.player();
+    const Player& player = world().player();
     const Vec2 pos = player.center();
     const Vec2 vel = player.velocity();
-    DrawRectangle(8, 48, 300, 124, Fade(BLACK, 0.7f));
+    DrawRectangle(8, 48, 300, 96, Fade(BLACK, 0.7f));
     DrawText(TextFormat("%d fps  %.2f ms", GetFPS(), static_cast<double>(GetFrameTime()) * 1000.0),
              16, 56, 18, GREEN);
     DrawText(TextFormat("tile  %d, %d", static_cast<int>(std::floor(pos.x / kTile)),
@@ -263,6 +351,4 @@ void Game::drawDebugText() const {
              16, 84, 18, RAYWHITE);
     DrawText(TextFormat("vel   %.0f, %.0f", static_cast<double>(vel.x), static_cast<double>(vel.y)),
              16, 112, 18, RAYWHITE);
-    DrawText(TextFormat("enemies  %d", static_cast<int>(world_.enemies().size())), 16, 140, 18,
-             RAYWHITE);
 }

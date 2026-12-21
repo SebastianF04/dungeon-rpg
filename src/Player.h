@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Geometry.h"
+#include "Stats.h"
 #include "TileMap.h"
 
 #include <optional>
@@ -20,7 +21,6 @@ public:
 
     static constexpr float kSwingTime = 0.15f;       // seconds the sword can hit
     static constexpr float kAttackInterval = 0.35f;  // from one swing to the next
-    static constexpr int kSwordDamage = 1;
     // The sword's hitbox is a square centred this far in front of the player.
     // It ends 25 px past the body, less than a tile, so it can't reach through a
     // straight wall. It can reach past two solid tiles that only touch at a corner;
@@ -28,19 +28,20 @@ public:
     static constexpr float kSwordOffset = 22.0f;
     static constexpr float kSwordSize = 28.0f;
 
-    static constexpr int kMaxHealth = 5;
     static constexpr float kHurtTime = 1.0f;         // seconds unhittable after a hit
     static constexpr float kKnockbackSpeed = 320.0f; // px/s, steering then cancels it
 
-    explicit Player(Vec2 center);
+    explicit Player(Vec2 center, Stats stats = kPlayerBase);
 
     void update(const PlayerInput& input, const TileMap& map, float dt);
 
     // Pushes the player along `direction` (a unit vector, or zero for no push).
-    // Ignored while still hurt, so standing in a slime costs one heart a second.
+    // Ignored while still hurt, so standing in a slime hurts once a second.
     void takeHit(int damage, Vec2 direction);
 
     int health() const { return health_; }
+    int maxHealth() const { return stats_.maxHealth; }
+    int damage() const { return stats_.damage; }
     bool isDead() const { return health_ <= 0; }
     bool isHurt() const { return hurtLeft_ > 0.0f; }
     float hurtLeft() const { return hurtLeft_; }  // seconds, for blinking
@@ -58,11 +59,12 @@ public:
     Vec2 renderCenter(float alpha) const { return lerp(previousCenter_, center(), alpha); }
 
 private:
+    Stats stats_;
     Rect box_;
     Vec2 previousCenter_;
     Vec2 velocity_;
     Vec2 facing_{0.0f, 1.0f};
-    int health_ = kMaxHealth;
+    int health_;
     float hurtLeft_ = 0.0f;
     float swingLeft_ = 0.0f;     // seconds until the sword stops hitting
     float cooldownLeft_ = 0.0f;  // seconds until the next swing is allowed

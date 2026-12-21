@@ -1,0 +1,54 @@
+#include "Campaign.h"
+
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace {
+
+std::vector<TileMap> checked(std::vector<TileMap> levels) {
+    if (levels.empty()) throw std::runtime_error("the game has no levels");
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+        // It would count as cleared before it started.
+        if (levels[i].enemySpawns().empty()) {
+            throw std::runtime_error("level " + std::to_string(i + 1) + " has no enemies");
+        }
+    }
+    return levels;
+}
+
+}  // namespace
+
+Campaign::Campaign(std::vector<TileMap> levels)
+    : levels_(checked(std::move(levels))), world_(levels_.front()) {}
+
+Campaign::Phase Campaign::phase() const {
+    if (world_.player().isDead()) return Phase::Dead;
+    if (!world_.isCleared()) return Phase::Playing;
+    return level_ + 1 < levels_.size() ? Phase::ChoosingUpgrade : Phase::Won;
+}
+
+void Campaign::update(double frameSeconds, const PlayerInput& input) {
+    if (phase() == Phase::Playing) world_.update(frameSeconds, input);
+}
+
+void Campaign::choose(Upgrade pick) {
+    if (phase() != Phase::ChoosingUpgrade) return;
+    upgrades_ = upgrades_.with(pick);
+    startLevel(level_ + 1);
+}
+
+void Campaign::retryLevel() {
+    if (phase() == Phase::Dead) startLevel(level_);
+}
+
+void Campaign::newGame() {
+    if (phase() != Phase::Won) return;
+    upgrades_ = {};
+    startLevel(0);
+}
+
+void Campaign::startLevel(std::size_t level) {
+    level_ = level;
+    world_ = World(levels_[level_], upgrades_);
+}

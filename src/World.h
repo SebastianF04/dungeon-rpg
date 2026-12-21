@@ -7,18 +7,17 @@
 
 #include <vector>
 
-// Everything that exists in the dungeon and the rules between them. Knows
-// nothing about raylib, so whole fights can be tested without a window.
+// Everything that exists in one level and the rules between them. Knows nothing
+// about raylib, so whole fights can be tested without a window.
 class World {
 public:
-    explicit World(TileMap map);
+    explicit World(TileMap map, const Upgrades& upgrades = {});
 
     // Adds one frame of real time and runs the fixed steps that are due.
     // Does nothing once the player is dead: the world stays as it was.
     void update(double frameSeconds, const PlayerInput& input);
 
-    // Starts again from the map: full health, every enemy back in place.
-    void restart();
+    bool isCleared() const { return enemies_.empty(); }
 
     const TileMap& map() const { return map_; }
     const Player& player() const { return player_; }
@@ -29,6 +28,7 @@ public:
 
 private:
     void step(const PlayerInput& input);
+    void separateEnemies();
     void applySwordHits();
     void applyEnemyAttacks();
 

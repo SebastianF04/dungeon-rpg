@@ -16,7 +16,11 @@ Vec2 approach(Vec2 from, Vec2 to, float maxStep) {
 
 }  // namespace
 
-Player::Player(Vec2 center) : box_(squareAt(center, kSize)), previousCenter_(center) {}
+Player::Player(Vec2 center, Stats stats)
+    : stats_(stats),
+      box_(squareAt(center, kSize)),
+      previousCenter_(center),
+      health_(stats.maxHealth) {}
 
 void Player::update(const PlayerInput& input, const TileMap& map, float dt) {
     previousCenter_ = this->center();
@@ -47,7 +51,7 @@ void Player::update(const PlayerInput& input, const TileMap& map, float dt) {
 
 void Player::takeHit(int damage, Vec2 direction) {
     if (isHurt()) return;
-    health_ -= damage;
+    health_ = std::max(0, health_ - damage);
     hurtLeft_ = kHurtTime;
     velocity_ = direction * kKnockbackSpeed;
 }
