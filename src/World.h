@@ -30,7 +30,7 @@ public:
 private:
     void step(const PlayerInput& input);
     void applySwordHits();
-    void applyEnemyTouches();
+    void applyEnemyAttacks();
 
     TileMap map_;
     Player player_;

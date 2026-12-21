@@ -78,10 +78,13 @@ void testMapErrors() {
 }
 
 void testEnemySpawns() {
-    const TileMap map = parse("@.s\ns..\n");
+    const TileMap map = parse("@.s\nS..\n");
     CHECK(map.enemySpawns().size() == 2);
-    CHECK(near(map.enemySpawns()[0].x, 80) && near(map.enemySpawns()[0].y, 16));
-    CHECK(near(map.enemySpawns()[1].x, 16) && near(map.enemySpawns()[1].y, 48));
+    const EnemySpawn first = map.enemySpawns()[0];
+    const EnemySpawn second = map.enemySpawns()[1];
+    CHECK(near(first.center.x, 80) && near(first.center.y, 16) && first.kind == EnemyKind::Slime);
+    CHECK(near(second.center.x, 16) && near(second.center.y, 48));
+    CHECK(second.kind == EnemyKind::SwordSlime);
     CHECK(map.at(2, 0) == Tile::Floor);
 }
 
@@ -432,6 +435,91 @@ void testRestartAfterDeath() {
     CHECK(world.player().center().x > before);  // time runs again
 }
 
+// ---- Sword slime ----
+
+const char* const kSwordRoom = "##########\n#........#\n#@..S....#\n#........#\n##########\n";
+
+// Runs until the slime raises its sword. False if it never does.
+bool waitForWindUp(World& world) {
+    for (int i = 0; i < 600; ++i) {
+        if (world.enemies().empty()) return false;
+        if (world.enemies()[0].isWindingUp()) return true;
+        world.update(kStep, {});
+    }
+    return false;
+}
+
+void testSwordSlimeAttackCycle() {
+    World world(parse(kSwordRoom));
+    CHECK(waitForWindUp(world));
+    const Enemy& slime = world.enemies()[0];
+    const Vec2 stopped = slime.center();
+    CHECK(!overlaps(slime.hitbox(), world.player().hitbox()));  // stops short of touching
+
+    int windUp = 0, swing = 0, recover = 0;
+    for (; slime.isWindingUp() && windUp < 100; ++windUp) {
+        CHECK(!slime.swordHitbox() && world.player().health() == Player::kMaxHealth);
+        world.update(kStep, {});
+    }
+    for (; slime.isSwinging() && swing < 100; ++swing) world.update(kStep, {});
+    CHECK(near(slime.center().x, stopped.x) && near(slime.center().y, stopped.y));
+    CHECK(world.player().health() == Player::kMaxHealth - 1);  // one swing, one heart
+    CHECK(world.player().center().x < 48);                     // pushed away from it
+
+    // The player was pushed back, so wait for the slime to start walking again.
+    while (near(slime.center().x, stopped.x) && recover < 100) {
+        world.update(kStep, {});
+        ++recover;
+    }
+    CHECK(windUp >= 26 && windUp <= 28);    // 0.45 s
+    CHECK(swing >= 8 && swing <= 10);       // 0.15 s
+    CHECK(recover >= 35 && recover <= 39);  // 0.6 s
+}
+
+void testSteppingBackDodgesSwing() {
+    World world(parse("############\n#...@..S...#\n############\n"));
+    CHECK(waitForWindUp(world));
+    for (int i = 0; i < 40; ++i) world.update(kStep, {.move = {-1, 0}});
+    CHECK(world.player().health() == Player::kMaxHealth);
+}
+
+void testSwordSlimeAimIsFixedDuringAttack() {
+    World world(parse(kSwordRoom));
+    CHECK(waitForWindUp(world));
+    const Vec2 aim = world.enemies()[0].aim();
+    for (int i = 0; i < 20; ++i) world.update(kStep, {.move = {0, 1}});
+    CHECK(near(world.enemies()[0].aim().x, aim.x) && near(world.enemies()[0].aim().y, aim.y));
+}
+
+void testHittingCancelsAttack() {
+    World world(parse(kSwordRoom));
+    world.update(kStep, {.move = {1, 0}});  // face the slime
+    CHECK(waitForWindUp(world));
+    world.update(kStep, {.attack = true});
+    CHECK(world.enemies()[0].isHurt() && !world.enemies()[0].isWindingUp());
+    for (int i = 0; i < 40; ++i) {  // longer than the rest of the wind-up and swing
+        world.update(kStep, {});
+        CHECK(!world.enemies()[0].isSwinging());
+    }
+    CHECK(world.player().health() == Player::kMaxHealth);
+}
+
+void testPlainSlimeNeverSwings() {
+    World world(parse(kSlimeNextDoor));
+    for (int i = 0; i < 600; ++i) {
+        world.update(kStep, {});
+        CHECK(!world.enemies()[0].isWindingUp() && !world.enemies()[0].isSwinging());
+    }
+}
+
+void testSwordSlimeDoesNotAttackThroughWall() {
+    World world(parse("#####\n#@#S#\n#####\n"));
+    for (int i = 0; i < 300; ++i) world.update(kStep, {.move = {1, 0}});
+    CHECK(near(world.enemies()[0].hitbox().x, 96));  // pressed against the wall
+    CHECK(!world.enemies()[0].isWindingUp());
+    CHECK(world.player().health() == Player::kMaxHealth);
+}
+
 void testFixedTimestep() {
     FixedTimestep at144;
     int steps = 0;
@@ -480,6 +568,12 @@ int main() {
     testDeathFreezesTheWorld();
     testRestartResetsEverything();
     testRestartAfterDeath();
+    testSwordSlimeAttackCycle();
+    testSteppingBackDodgesSwing();
+    testSwordSlimeAimIsFixedDuringAttack();
+    testHittingCancelsAttack();
+    testPlainSlimeNeverSwings();
+    testSwordSlimeDoesNotAttackThroughWall();
     testFixedTimestep();
 
     std::printf("%d checks, %d failed\n", checks, failures);

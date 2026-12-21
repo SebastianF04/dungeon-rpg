@@ -21,16 +21,17 @@ the first idea are already cut to fit the time.
 
 ## Where the next pieces go
 
-1. **State machine.** Slimes have two behaviours now, chase and hurt, chosen in
-   `Enemy::update`. Replace that choice with an `enum class State` and a `switch`.
+1. **State machine.** `Enemy` already has one: chase, wind-up, swing, recover and hurt.
+   Add patrol (when the player is out of sight) and flee (at one health), and write the
+   state's name above each slime in the debug overlay.
 2. **A\*.** Slimes walk straight at you, so the pool and walls stop them, and they see
    through walls. Write the search against `TileMap::isSolid` and test it on tiny maps.
    Enemies are wider than a point, so watch diagonal corners.
 3. **More than one slime.** Slimes chasing together overlap. Push them apart in `World`.
 4. **Winning.** Killing every slime does nothing yet. The boss room is the natural goal,
    and the win screen can copy `Game::drawDeathScreen`.
-5. **JSON in January.** The map letter `s` is fixed in `TileMap.cpp`. Let the JSON say
-   which letter means which enemy.
+5. **JSON in January.** The map letters `s` and `S` are fixed in `TileMap.cpp`. Let the
+   JSON say which letter means which enemy.
 
 Run `git init` and commit the starter first, then commit after every working piece.
 The history shows how you work.

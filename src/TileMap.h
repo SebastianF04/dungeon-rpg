@@ -8,9 +8,16 @@
 
 enum class Tile { Floor, Wall, Water };
 
+enum class EnemyKind { Slime, SwordSlime };
+
+struct EnemySpawn {
+    Vec2 center;
+    EnemyKind kind;
+};
+
 // A grid of tiles loaded from a text file:
 //   #  wall     .  floor     ~  water (blocks movement)     @  player spawn
-//   s  slime spawn
+//   s  slime    S  sword slime
 class TileMap {
 public:
     static constexpr int kTileSize = 32;
@@ -28,12 +35,12 @@ public:
 
     // World position of the centre of the spawn tile.
     Vec2 playerSpawn() const { return playerSpawn_; }
-    const std::vector<Vec2>& enemySpawns() const { return enemySpawns_; }
+    const std::vector<EnemySpawn>& enemySpawns() const { return enemySpawns_; }
 
 private:
     int width_ = 0;
     int height_ = 0;
     std::vector<Tile> tiles_;  // row-major
     Vec2 playerSpawn_;
-    std::vector<Vec2> enemySpawns_;
+    std::vector<EnemySpawn> enemySpawns_;
 };

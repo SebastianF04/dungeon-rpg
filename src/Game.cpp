@@ -21,6 +21,8 @@ constexpr Color kHeart{222, 64, 80, 255};
 constexpr Color kHeartEmpty{70, 60, 78, 255};
 constexpr Color kBlade{226, 232, 240, 255};
 constexpr Color kSlime{112, 190, 104, 255};
+constexpr Color kSwordSlime{168, 120, 220, 255};
+constexpr Color kWarning{255, 196, 64, 255};
 
 Vector2 toRaylib(Vec2 v) { return {v.x, v.y}; }
 
@@ -28,6 +30,40 @@ void drawOutline(Rect r, Color color) { DrawRectangleLinesEx({r.x, r.y, r.w, r.h
 
 void drawShadow(Vec2 center, float radius) {
     DrawEllipseV({center.x, center.y + radius}, radius, radius / 3, Fade(BLACK, 0.35f));
+}
+
+// The blade sweeps 80 degrees across `facing` as progress goes from 0 to 1. What
+// it hits is decided by the swordHitbox functions; a wider sweep would pass over
+// targets that the box misses, which looks like a hit that did nothing.
+constexpr float kHalfArc = 40.0f * DEG2RAD;
+constexpr float kHilt = 9.0f;  // where the blade starts, just inside the body's edge
+
+void drawBlade(Vec2 center, Vec2 facing, float progress, float reach, Color color) {
+    const float angle = std::atan2(facing.y, facing.x) + kHalfArc * (2 * progress - 1);
+    const Vec2 direction{std::cos(angle), std::sin(angle)};
+    DrawLineEx(toRaylib(center + direction * kHilt), toRaylib(center + direction * reach), 3.0f, color);
+}
+
+void drawSwing(Vec2 center, Vec2 facing, float progress, float reach) {
+    const float start = std::atan2(facing.y, facing.x) - kHalfArc;
+    DrawRing(toRaylib(center), kHilt, reach, start * RAD2DEG,
+             (start + 2 * kHalfArc * progress) * RAD2DEG, 16, Fade(kBlade, 0.25f));
+    drawBlade(center, facing, progress, reach, kBlade);
+}
+
+void drawEnemySword(const Enemy& enemy, Vec2 center) {
+    constexpr float kReach = Enemy::kSwordOffset + Enemy::kSwordSize / 2;
+    if (enemy.isSwinging()) {
+        drawSwing(center, enemy.aim(), enemy.swingProgress(), kReach);
+    } else if (enemy.isWindingUp()) {
+        drawBlade(center, enemy.aim(), 0.0f, kReach, kWarning);
+        // A bold "!" above the head: the player's cue to back off or strike first.
+        const float top = center.y - Enemy::kSize / 2 - 24;
+        DrawRectangleV({center.x - 2, top}, {4, 9}, kWarning);
+        DrawRectangleV({center.x - 2, top + 11}, {4, 4}, kWarning);
+    } else {
+        drawBlade(center, enemy.aim(), 1.0f, kReach * 0.7f, kBlade);  // held low
+    }
 }
 
 // `corner` is the top-left of a heart `size` pixels wide.
@@ -89,6 +125,7 @@ void Game::draw() const {
     drawMap();
     drawEnemies();
     drawPlayer();
+    drawEnemySwords();
     if (debug_) drawDebugWorld();
     EndMode2D();
 
@@ -131,8 +168,11 @@ void Game::drawEnemies() const {
         const Vec2 center = enemy.renderCenter(world_.alpha());
         const float radius = Enemy::kSize / 2;
 
+        const bool hasSword = enemy.kind() == EnemyKind::SwordSlime;
+
         drawShadow(center, radius);
-        DrawCircleV(toRaylib(center), radius, enemy.isHurt() ? RAYWHITE : kSlime);
+        DrawCircleV(toRaylib(center), radius,
+                    enemy.isHurt() ? RAYWHITE : hasSword ? kSwordSlime : kSlime);
         DrawCircleV(toRaylib(center + Vec2{-3.5f, -1.0f}), 2.0f, kEye);
         DrawCircleV(toRaylib(center + Vec2{3.5f, -1.0f}), 2.0f, kEye);
 
@@ -146,6 +186,15 @@ void Game::drawEnemies() const {
     }
 }
 
+// After every body, so that nobody standing in front can hide the warning.
+void Game::drawEnemySwords() const {
+    for (const Enemy& enemy : world_.enemies()) {
+        if (enemy.kind() == EnemyKind::SwordSlime) {
+            drawEnemySword(enemy, enemy.renderCenter(world_.alpha()));
+        }
+    }
+}
+
 void Game::drawPlayer() const {
     const Player& player = world_.player();
     const Vec2 center = player.renderCenter(world_.alpha());
@@ -154,32 +203,14 @@ void Game::drawPlayer() const {
     const float radius = Player::kSize / 2;
 
     drawShadow(center, radius);
-    drawSword();
+    if (player.isSwinging()) {
+        drawSwing(center, facing, player.swingProgress(), Player::kSwordOffset + Player::kSwordSize / 2);
+    }
     // Blink while unhittable, five times a second.
     const bool blink = player.isHurt() && std::fmod(player.hurtLeft(), 0.2f) > 0.1f;
     DrawCircleV(toRaylib(center), radius, blink ? RAYWHITE : kPlayerBody);
     DrawCircleV(toRaylib(center + facing * 6.0f + side * 3.5f), 2.0f, kEye);
     DrawCircleV(toRaylib(center + facing * 6.0f - side * 3.5f), 2.0f, kEye);
-}
-
-// The blade sweeps 80 degrees across the facing direction. What it hits is
-// decided by Player::swordHitbox; a wider sweep would pass over slimes that the
-// box misses, which looks like a hit that did nothing.
-void Game::drawSword() const {
-    const Player& player = world_.player();
-    if (!player.isSwinging()) return;
-
-    constexpr float kHalfArc = 40.0f * DEG2RAD;
-    constexpr float kReach = Player::kSwordOffset + Player::kSwordSize / 2;
-    const Vec2 facing = player.facing();
-    const float middle = std::atan2(facing.y, facing.x);
-    const float angle = middle - kHalfArc + 2 * kHalfArc * player.swingProgress();
-    const Vector2 center = toRaylib(player.renderCenter(world_.alpha()));
-
-    DrawCircleSector(center, kReach, (middle - kHalfArc) * RAD2DEG, angle * RAD2DEG, 16,
-                     Fade(kBlade, 0.25f));
-    DrawLineEx(center, {center.x + std::cos(angle) * kReach, center.y + std::sin(angle) * kReach},
-               3.0f, kBlade);
 }
 
 void Game::drawDebugWorld() const {
@@ -199,6 +230,7 @@ void Game::drawDebugWorld() const {
     if (const auto sword = player.swordHitbox()) drawOutline(*sword, ORANGE);
     for (const Enemy& enemy : world_.enemies()) {
         drawOutline(enemy.hitbox(), RED);
+        if (const auto sword = enemy.swordHitbox()) drawOutline(*sword, ORANGE);
         DrawCircleLinesV(toRaylib(enemy.center()), Enemy::kSightRange, Fade(RED, 0.6f));
     }
     DrawLineV(toRaylib(player.center()), toRaylib(player.center() + player.velocity() * 0.2f), YELLOW);

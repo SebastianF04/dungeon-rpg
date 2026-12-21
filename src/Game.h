@@ -22,8 +22,8 @@ private:
     Camera2D camera() const;
     void drawMap() const;
     void drawEnemies() const;
+    void drawEnemySwords() const;
     void drawPlayer() const;
-    void drawSword() const;
     void drawDebugWorld() const;
     void drawHearts() const;
     void drawDeathScreen() const;

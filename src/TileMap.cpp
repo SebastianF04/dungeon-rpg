@@ -47,8 +47,10 @@ TileMap TileMap::fromStream(std::istream& in) {
                     map.playerSpawn_ = tileCenter;
                     break;
                 case 's':
+                case 'S':
                     map.tiles_.push_back(Tile::Floor);
-                    map.enemySpawns_.push_back(tileCenter);
+                    map.enemySpawns_.push_back(
+                        {tileCenter, c == 'S' ? EnemyKind::SwordSlime : EnemyKind::Slime});
                     break;
                 default:
                     throw std::runtime_error(where + ", column " + std::to_string(col + 1) +

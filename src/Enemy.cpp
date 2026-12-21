@@ -4,28 +4,62 @@
 
 #include <algorithm>
 
-Enemy::Enemy(Vec2 center) : box_(squareAt(center, kSize)), previousCenter_(center) {}
+Enemy::Enemy(Vec2 center, EnemyKind kind)
+    : kind_(kind), box_(squareAt(center, kSize)), previousCenter_(center) {}
 
 void Enemy::update(Rect target, const TileMap& map, float dt) {
     previousCenter_ = this->center();
 
-    const Vec2 velocity = isHurt() ? knockback_ * (kKnockbackSpeed * hurtLeft_ / kHurtTime)
-                                   : chaseVelocity(target);
-    hurtLeft_ = std::max(0.0f, hurtLeft_ - dt);
-    box_ = moveAndCollide(box_, velocity * dt, map).box;
+    if (state_ == State::Chase) {
+        box_ = moveAndCollide(box_, chase(target) * dt, map).box;
+        return;
+    }
+
+    if (state_ == State::Hurt) {
+        const float speed = kKnockbackSpeed * stateLeft_ / kHurtTime;
+        box_ = moveAndCollide(box_, knockback_ * (speed * dt), map).box;
+    }
+    stateLeft_ = std::max(0.0f, stateLeft_ - dt);
+    if (stateLeft_ == 0.0f) enterNextState();
 }
 
-Vec2 Enemy::chaseVelocity(Rect target) const {
-    if (overlaps(box_, target)) return {};  // touching: close enough
+Vec2 Enemy::chase(Rect target) {
     const Vec2 toTarget = centerOf(target) - center();
     const float distance = length(toTarget);
     if (distance > kSightRange) return {};
-    return toTarget * (kSpeed / distance);  // not zero: the boxes don't overlap
+    if (distance > 0.0f) aim_ = toTarget * (1.0f / distance);
+
+    if (kind_ == EnemyKind::SwordSlime && distance <= kAttackRange) {
+        enter(State::WindUp, kWindUpTime);
+        return {};
+    }
+    if (overlaps(box_, target)) return {};  // touching: close enough
+    return aim_ * kSpeed;
+}
+
+void Enemy::enter(State state, float seconds) {
+    state_ = state;
+    stateLeft_ = seconds;
+}
+
+void Enemy::enterNextState() {
+    switch (state_) {
+        case State::WindUp: enter(State::Swing, kSwingTime); break;
+        case State::Swing: enter(State::Recover, kRecoverTime); break;
+        case State::Recover:
+        case State::Hurt:
+        case State::Chase: enter(State::Chase, 0.0f); break;
+    }
 }
 
 void Enemy::takeHit(int damage, Vec2 direction) {
     if (isHurt()) return;
     health_ -= damage;
-    hurtLeft_ = kHurtTime;
     knockback_ = direction;
+    enter(State::Hurt, kHurtTime);
+}
+
+std::optional<Rect> Enemy::swordHitbox() const {
+    if (!isSwinging()) return std::nullopt;
+    return squareAt(center() + aim_ * kSwordOffset, kSwordSize);
 }

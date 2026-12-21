@@ -7,9 +7,11 @@
 // swing (or one swing hits twice) and end before the next one (or it is wasted).
 static_assert(Enemy::kHurtTime > Player::kSwingTime);
 static_assert(Enemy::kHurtTime < Player::kAttackInterval);
+// Likewise, one slime swing can cost the player only one heart.
+static_assert(Player::kHurtTime > Enemy::kSwingTime);
 
 World::World(TileMap map) : map_(std::move(map)), player_(map_.playerSpawn()) {
-    for (const Vec2 spawn : map_.enemySpawns()) enemies_.emplace_back(spawn);
+    for (const EnemySpawn& spawn : map_.enemySpawns()) enemies_.emplace_back(spawn.center, spawn.kind);
 }
 
 void World::restart() { *this = World(map_); }
@@ -33,7 +35,7 @@ void World::step(const PlayerInput& input) {
     player_.update(input, map_, dt);
     for (Enemy& enemy : enemies_) enemy.update(player_.hitbox(), map_, dt);
     applySwordHits();     // first, so a slime you hit this step can't hurt you
-    applyEnemyTouches();
+    applyEnemyAttacks();
 }
 
 void World::applySwordHits() {
@@ -45,8 +47,13 @@ void World::applySwordHits() {
     std::erase_if(enemies_, [](const Enemy& enemy) { return enemy.isDead(); });
 }
 
-void World::applyEnemyTouches() {
+void World::applyEnemyAttacks() {
     for (const Enemy& enemy : enemies_) {
+        const std::optional<Rect> sword = enemy.swordHitbox();
+        if (sword && overlaps(*sword, player_.hitbox())) {
+            player_.takeHit(Enemy::kSwordDamage, enemy.aim());
+        }
+
         if (enemy.isHurt() || !overlaps(enemy.hitbox(), player_.hitbox())) continue;
         const Vec2 away = player_.center() - enemy.center();
         const float distance = length(away);
