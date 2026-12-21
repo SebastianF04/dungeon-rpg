@@ -66,3 +66,9 @@ You have 7 hearts at first, and every level starts at full health.
 - **Slimes don't stack.** Overlapping slimes are pushed apart, half the distance each.
 - **Key presses are queued.** A fast frame may run no simulation step, so `World` keeps
   an attack press until exactly one step has used it.
+
+## AI assistance
+
+This game was made with AI assistance. I chose the features and rules, playtested each
+version, checked every line of code and decided what went in. Claude Code wrote code and
+tests to my direction, and is credited as co-author in the commits.
