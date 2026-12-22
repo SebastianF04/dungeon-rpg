@@ -9,6 +9,7 @@ runs out to clear a level, and clear all three to win. Between levels you choose
 or more damage, but the slimes get the same kind of upgrade. There are four kinds, and all
 of them find their way around walls and pools to get to you:
 
+- You have 7 hearts at first, and every level starts at full health.
 - **Slime:** hurts you by touch, like all the others.
 - **Sword slime:** swings back when you are close.
 - **Charger,** from level 2: dashes at you in a straight line.
@@ -33,7 +34,6 @@ make test    # logic tests with address and undefined-behaviour sanitizers
 | Tab | Show or hide the debug overlay, with every slime's state and route, and its aim while it warns |
 | Esc | Quit |
 
-You have 7 hearts at first, and every level starts at full health.
 
 ## How it fits together
 
