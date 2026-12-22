@@ -5,11 +5,11 @@ A small top-down action RPG in C++20 and [raylib](https://www.raylib.com) 6.2. I
 ![Dodging a charger, choosing an upgrade and fighting a spitter](docs/gameplay.gif)
 
 There are three levels, each harder than the last. Kill every slime before the time
-runs out to clear a level, and clear all three to win. Between levels you choose more health
-or more damage, but the slimes get the same kind of upgrade. There are four kinds, and all
-of them find their way around walls and pools to get to you:
+runs out to clear a level, and clear all three to win. You have 7 hearts at first, and every
+level starts at full health. Between levels you choose more health or more damage, but the
+slimes get the same kind of upgrade. There are four kinds, and all of them find their way
+around walls and pools to get to you:
 
-- You have 7 hearts at first, and every level starts at full health.
 - **Slime:** hurts you by touch, like all the others.
 - **Sword slime:** swings back when you are close.
 - **Charger,** from level 2: dashes at you in a straight line.
