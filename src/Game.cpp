@@ -66,6 +66,22 @@ void drawEnemySword(const Enemy& enemy, Vec2 center) {
     }
 }
 
+// The route a slime follows and the name of its state, for the debug overlay.
+void drawEnemyThoughts(const Enemy& enemy) {
+    Vec2 from = enemy.center();
+    for (const Vec2 point : enemy.path()) {
+        DrawLineEx(toRaylib(from), toRaylib(point), 1.0f, SKYBLUE);
+        DrawCircleV(toRaylib(point), 2.0f, SKYBLUE);
+        from = point;
+    }
+
+    constexpr int kFontSize = 10;  // drawn at twice that, like everything in the world
+    const char* const name = enemy.stateName();
+    const float left = enemy.center().x - static_cast<float>(MeasureText(name, kFontSize)) / 2;
+    const float top = enemy.center().y - Enemy::kSize / 2 - 36;  // clear of the "!"
+    DrawTextEx(GetFontDefault(), name, {left, top}, kFontSize, 1.0f, RAYWHITE);
+}
+
 // `corner` is the top-left of a heart `size` pixels wide.
 void drawHeart(Vector2 corner, float size, Color color) {
     const float r = size / 4;
@@ -270,6 +286,7 @@ void Game::drawDebugWorld() const {
         if (const auto sword = enemy.swordHitbox()) drawOutline(*sword, ORANGE);
         DrawCircleLinesV(toRaylib(enemy.center()), Enemy::kSightRange, Fade(RED, 0.6f));
     }
+    for (const Enemy& enemy : world().enemies()) drawEnemyThoughts(enemy);
     DrawLineV(toRaylib(player.center()), toRaylib(player.center() + player.velocity() * 0.2f), YELLOW);
 }
 
@@ -346,9 +363,8 @@ void Game::drawDebugText() const {
     DrawRectangle(8, 48, 300, 96, Fade(BLACK, 0.7f));
     DrawText(TextFormat("%d fps  %.2f ms", GetFPS(), static_cast<double>(GetFrameTime()) * 1000.0),
              16, 56, 18, GREEN);
-    DrawText(TextFormat("tile  %d, %d", static_cast<int>(std::floor(pos.x / kTile)),
-                        static_cast<int>(std::floor(pos.y / kTile))),
-             16, 84, 18, RAYWHITE);
+    const TilePos tile = TileMap::tileHolding(pos);
+    DrawText(TextFormat("tile  %d, %d", tile.col, tile.row), 16, 84, 18, RAYWHITE);
     DrawText(TextFormat("vel   %.0f, %.0f", static_cast<double>(vel.x), static_cast<double>(vel.y)),
              16, 112, 18, RAYWHITE);
 }

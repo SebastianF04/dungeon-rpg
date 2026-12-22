@@ -16,7 +16,7 @@ FRAMEWORKS := -framework Cocoa -framework IOKit -framework CoreVideo \
 
 # Game logic must not include raylib. Add new logic files here and they are
 # linked into both the game and the tests.
-LOGIC := TileMap Collision Player Enemy World Campaign
+LOGIC := TileMap Collision Navigation Player Enemy World Campaign
 APP   := main Game
 
 GAME_OBJS := $(patsubst %,build/game/%.o,$(LOGIC) $(APP))

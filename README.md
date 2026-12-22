@@ -5,7 +5,7 @@ A small top-down action RPG in C++20 and [raylib](https://www.raylib.com) 6.2. I
 **Working now:** three levels, each with more slimes than the last. Kill every slime to
 clear a level, and clear all three to win. Between levels you choose more health or more
 damage, but the slimes get the same kind of upgrade. Plain slimes hurt you by touch, and
-sword slimes swing back too.
+sword slimes swing back too. Both find their way around walls and pools to get to you.
 
 ## Build and run (macOS)
 
@@ -23,7 +23,7 @@ make test    # logic tests with address and undefined-behaviour sanitizers
 | Space | Attack |
 | 1 or 2 | Pick more health or more damage between levels |
 | R or Enter | Retry the level after dying (you keep your upgrades), or start again after winning |
-| Tab | Show or hide the debug overlay |
+| Tab | Show or hide the debug overlay, with every slime's state and route |
 | Esc | Quit |
 
 You have 7 hearts at first, and every level starts at full health.
@@ -39,6 +39,7 @@ You have 7 hearts at first, and every level starts at full health.
 | `src/Stats.h` | Health and damage of both sides, and what each upgrade adds |
 | `src/Player` | Acceleration, facing, sword swing, health |
 | `src/Enemy` | Slime states: chase, wind-up, swing, recover, hurt |
+| `src/Navigation` | Finds the way: A* search, straight walks and lines of sight |
 | `src/Collision` | Moves a box through the map, stops at solid tiles |
 | `src/TileMap` | Loads and queries the tile grid |
 | `src/FixedTimestep.h` | Converts frame time into fixed 60 Hz steps |
@@ -63,7 +64,17 @@ You have 7 hearts at first, and every level starts at full health.
 - **Upgrades cut both ways.** Health and damage are in half hearts. More health gives you
   three hearts, but slimes take at least one more hit. More damage kills them faster, but
   each of their hits costs half a heart more. A test checks that no pick is free.
-- **Slimes don't stack.** Overlapping slimes are pushed apart, half the distance each.
+- **Slimes find you.** A slime that is hunting you walks straight at you if its body fits
+  through. If something is in the way, it runs an A* search over the tiles, in eight
+  directions and never across a wall's corner. It searches again only when you or it have
+  moved to another tile, and it walks straight to the furthest point of the route that its
+  body can reach, so it doesn't zigzag from tile to tile.
+- **Slimes can lose you.** They notice you within 180 pixels, or when you hit them. Walls
+  block their view and water doesn't. Out of sight, they keep hunting you for 5 seconds,
+  or for as long as you stay close enough to hear.
+- **Slimes don't stack.** When two overlap, a waiting slime makes room for a hunting one,
+  and otherwise the one farther from you moves aside. Pushing both by half made them block
+  each other forever at a narrow gap.
 - **Key presses are queued.** A fast frame may run no simulation step, so `World` keeps
   an attack press until exactly one step has used it.
 

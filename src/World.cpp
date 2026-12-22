@@ -42,7 +42,8 @@ void World::step(const PlayerInput& input) {
 }
 
 // Slimes chasing together would end up in one spot and look like a single slime.
-// Treat them as circles and push each overlapping pair apart, half each.
+// Treat them as circles and push one of each overlapping pair aside. Pushing both
+// by half would let two slimes that want the same gap hold each other up for ever.
 void World::separateEnemies() {
     for (std::size_t i = 0; i < enemies_.size(); ++i) {
         for (std::size_t j = i + 1; j < enemies_.size(); ++j) {
@@ -50,11 +51,21 @@ void World::separateEnemies() {
             const float distance = length(between);
             if (distance >= Enemy::kSize) continue;
             const Vec2 direction = distance > 0.0f ? between * (1.0f / distance) : Vec2{1.0f, 0.0f};
-            const Vec2 push = direction * ((Enemy::kSize - distance) / 2);
-            enemies_[i].push(push * -1.0f, map_);
-            enemies_[j].push(push, map_);
+            const Vec2 push = direction * (Enemy::kSize - distance);
+            if (givesWay(enemies_[i], enemies_[j])) {
+                enemies_[i].push(push * -1.0f, map_);
+            } else {
+                enemies_[j].push(push, map_);
+            }
         }
     }
+}
+
+// Whether `a` moves aside for `b`: a waiting slime for a chasing one, otherwise the
+// one farther from the player.
+bool World::givesWay(const Enemy& a, const Enemy& b) const {
+    if (a.isIdle() != b.isIdle()) return a.isIdle();
+    return length(a.center() - player_.center()) > length(b.center() - player_.center());
 }
 
 void World::applySwordHits() {

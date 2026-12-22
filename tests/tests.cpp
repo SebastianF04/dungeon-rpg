@@ -3,6 +3,7 @@
 #include "Collision.h"
 #include "Enemy.h"
 #include "FixedTimestep.h"
+#include "Navigation.h"
 #include "Player.h"
 #include "TileMap.h"
 #include "World.h"
@@ -326,13 +327,18 @@ void testSwordMissesBehind() {
 }
 
 void testSwordDoesNotReachThroughWall() {
-    World world(parse("#####\n#@#s#\n#####\n"));
-    // Both end up pressed against the wall between them.
-    for (int i = 0; i < 60; ++i) world.update(kStep, {.move = {1, 0}});
-    swingOnce(world);
-    CHECK(near(world.player().hitbox().x + Player::kSize, 64));
-    CHECK(near(world.enemies()[0].hitbox().x, 96));
-    CHECK(world.enemies()[0].health() == kEnemyBase.maxHealth);
+    const TileMap map = parse("#####\n#@#.#\n#####\n");
+    Player player(map.playerSpawn());
+    Enemy slime({112, 48});
+    // Both pressed against the wall between them.
+    for (int i = 0; i < 60; ++i) player.update({.move = {1, 0}}, map, kDt);
+    slime.push({-100, 0}, map);
+    CHECK(near(player.hitbox().x + Player::kSize, 64));
+    CHECK(near(slime.hitbox().x, 96));
+
+    player.update({.attack = true}, map, kDt);
+    CHECK(player.swordHitbox().has_value());
+    if (const auto sword = player.swordHitbox()) CHECK(!overlaps(*sword, slime.hitbox()));
 }
 
 void testKnockbackStopsAtWall() {
@@ -414,6 +420,8 @@ void testDeathFreezesTheWorld() {
 
 // ---- Sword slime ----
 
+bool isInState(const Enemy& slime, const std::string& name) { return slime.stateName() == name; }
+
 const char* const kSwordRoom = "##########\n#........#\n#@..S....#\n#........#\n##########\n";
 
 // Runs until the slime raises its sword. False if it never does.
@@ -490,11 +498,19 @@ void testPlainSlimeNeverSwings() {
 }
 
 void testSwordSlimeDoesNotAttackThroughWall() {
-    World world(parse("#####\n#@#S#\n#####\n"));
-    for (int i = 0; i < 300; ++i) world.update(kStep, {.move = {1, 0}});
-    CHECK(near(world.enemies()[0].hitbox().x, 96));  // pressed against the wall
-    CHECK(!world.enemies()[0].isWindingUp());
-    CHECK(world.player().health() == kPlayerBase.maxHealth);
+    const TileMap map = parse("########\n#@#...S#\n########\n");
+    Enemy slime(map.enemySpawns()[0].center, EnemyKind::SwordSlime);
+    slime.update(squareAt({112, 48}, Player::kSize), map, kDt);  // sees the player on its side
+
+    // Now both are pressed against the wall between them.
+    slime.push({-200, 0}, map);
+    CHECK(near(slime.hitbox().x, 96));
+    const Rect player{64 - Player::kSize, 48 - Player::kSize / 2, Player::kSize, Player::kSize};
+    for (int i = 0; i < 120; ++i) {
+        slime.update(player, map, kDt);
+        CHECK(!slime.isWindingUp());
+    }
+    CHECK(isInState(slime, "chase"));  // it had not just forgotten
 }
 
 // ---- Groups of slimes ----
@@ -522,6 +538,438 @@ void testPushingApartRespectsWalls() {
     }
     CHECK(near(a.hitbox().x, 32));
     CHECK(near(b.hitbox().x + Enemy::kSize, 64));
+}
+
+// Two slimes that want to go through a gap of one tile at the same time.
+void testSlimesDoNotBlockEachOther() {
+    const auto playerGetsHurt = [](const char* text, float walkSeconds) {
+        World world(parse(text));
+        for (float time = 0.0f; time < 12.0f && !world.player().isHurt(); time += kDt) {
+            world.update(kStep, {.move = {time < walkSeconds ? 1.0f : 0.0f, 0}});
+        }
+        return world.player().isHurt();
+    };
+    // The player goes through the door and waits in plain sight behind it.
+    CHECK(playerGetsHurt("############\n#.s...#....#\n#.....#....#\n#...@......#\n"
+                         "#.....#....#\n#.s...#....#\n############\n", 0.85f));
+    // The first slime waits in the only way through, and the second one is hunting.
+    CHECK(playerGetsHurt("#######\n#...@.#\n#.#~~##\n#s~~~##\n#.~~~##\n#s~~~##\n#######\n", 0.0f));
+    // They meet above the player's corridor, each coming around its own pool.
+    CHECK(playerGetsHurt("###########\n#.........#\n#...~.~...#\n#.s.~@~.s.#\n#...~.~...#\n"
+                         "###########\n", 0.0f));
+}
+
+// ---- Finding the way ----
+
+void testTilePositions() {
+    CHECK((TileMap::tileHolding({31.9f, 0}) == TilePos{0, 0}));
+    CHECK((TileMap::tileHolding({32, 64}) == TilePos{1, 2}));  // on an edge: right and down
+    CHECK((TileMap::tileHolding({-0.1f, 5}) == TilePos{-1, 0}));
+    CHECK(near(TileMap::tileCenter({2, 1}).x, 80) && near(TileMap::tileCenter({2, 1}).y, 48));
+}
+
+// One solid tile from 64 to 96 on both axes, in the middle of open floor. A square
+// of 20 touches it when its centre is at 54 or 106.
+const char* const kOneWall = ".....\n.....\n..#..\n.....\n@....\n";
+const char* const kOnePool = ".....\n.....\n..~..\n.....\n@....\n";
+
+void testCanWalkStraight() {
+    for (const char* text : {kOneWall, kOnePool}) {  // nobody walks through water either
+        const TileMap map = parse(text);
+        CHECK(!canWalkStraight(map, {20, 80}, {140, 80}, 20));
+
+        // Along each side of the tile: sharing an edge is fine, one pixel closer is not.
+        CHECK(canWalkStraight(map, {20, 54}, {140, 54}, 20));
+        CHECK(!canWalkStraight(map, {20, 55}, {140, 55}, 20));
+        CHECK(canWalkStraight(map, {140, 106}, {20, 106}, 20));
+        CHECK(!canWalkStraight(map, {140, 105}, {20, 105}, 20));
+        CHECK(canWalkStraight(map, {54, 20}, {54, 140}, 20));
+        CHECK(!canWalkStraight(map, {55, 20}, {55, 140}, 20));
+        CHECK(canWalkStraight(map, {106, 140}, {106, 20}, 20));
+        CHECK(!canWalkStraight(map, {105, 140}, {105, 20}, 20));
+
+        // Diagonally past a corner: touching it, then one pixel closer.
+        CHECK(canWalkStraight(map, {76, 24}, {136, 84}, 20));
+        CHECK(!canWalkStraight(map, {75, 24}, {135, 84}, 20));
+        CHECK(canWalkStraight(map, {24, 84}, {84, 24}, 20));
+        CHECK(!canWalkStraight(map, {25, 84}, {85, 24}, 20));
+
+        CHECK(canWalkStraight(map, {20, 55}, {140, 55}, 10));  // a smaller square fits
+        CHECK(canWalkStraight(map, {20, 80}, {54, 80}, 20));   // up to the tile
+        CHECK(canWalkStraight(map, {54, 80}, {20, 80}, 20));   // and away from it
+        CHECK(canWalkStraight(map, {54, 80}, {54, 80}, 20));   // no way to go at all
+        CHECK(!canWalkStraight(map, {80, 80}, {80, 80}, 20));
+
+        // The edge of the map is a wall.
+        CHECK(canWalkStraight(map, {10, 20}, {10, 140}, 20));
+        CHECK(!canWalkStraight(map, {9, 20}, {9, 140}, 20));
+    }
+}
+
+void testCanSee() {
+    const TileMap wall = parse(kOneWall);
+    CHECK(!canSee(wall, {20, 80}, {140, 80}));
+    CHECK(!canSee(wall, {140, 90}, {20, 70}));
+    CHECK(canSee(wall, {20, 80}, {60, 80}));    // stops in front of it
+    CHECK(canSee(wall, {20, 64}, {140, 64}));   // along its edge
+    CHECK(canSee(wall, {80, 48}, {112, 80}));   // touching its corner
+    CHECK(!canSee(wall, {79, 48}, {111, 80}));  // just inside the corner
+    CHECK(canSee(parse(kOnePool), {20, 80}, {140, 80}));
+
+    // Exactly along the edge that two walls share: there is no gap between them.
+    CHECK(!canSee(parse("@...\n....\n.##.\n....\n"), {64, 16}, {64, 112}));
+    CHECK(!canSee(parse("@...\n..#.\n..#.\n....\n"), {16, 64}, {112, 64}));
+}
+
+float routeLength(const std::vector<Vec2>& route) {
+    float total = 0.0f;
+    for (std::size_t i = 1; i < route.size(); ++i) total += length(route[i] - route[i - 1]);
+    return total;
+}
+
+void testFindPathIsShortest() {
+    const TileMap open = parse("@...\n....\n....\n....\n");
+    const std::vector<Vec2> diagonal = findPath(open, {1, 1}, {127, 127});
+    CHECK(diagonal.size() == 4);
+    for (std::size_t i = 0; i < diagonal.size(); ++i) {  // tile centres, both ends included
+        const float expected = 16 + 32 * static_cast<float>(i);
+        CHECK(near(diagonal[i].x, expected) && near(diagonal[i].y, expected));
+    }
+    CHECK(findPath(open, {40, 40}, {60, 60}).size() == 1);  // the same tile
+
+    // Down, under the wall and up again: two diagonal steps and four straight ones.
+    const TileMap wall = parse("@.#..\n..#..\n.....\n.....\n");
+    const std::vector<Vec2> around = findPath(wall, {16, 16}, {144, 16});
+    CHECK(around.size() == 7);
+    CHECK(near(routeLength(around), 32 * (4 + 2 * std::sqrt(2.0f)), 0.1f));
+
+    // The top looks just as good, but the wall there rules out the last diagonal step.
+    const TileMap corner = parse("@..#\n.#..\n....\n");
+    const std::vector<Vec2> bottom = findPath(corner, {16, 48}, {112, 48});
+    CHECK(near(routeLength(bottom), 32 * (3 + std::sqrt(2.0f)), 0.1f));
+}
+
+void testFindPathDoesNotCutCorners() {
+    // Diagonal neighbours with a solid tile beside the step: go through the free one.
+    for (const char* text : {"@#\n..\n", "@~\n..\n"}) {
+        const std::vector<Vec2> route = findPath(parse(text), {16, 16}, {48, 48});
+        CHECK(route.size() == 3);
+        if (route.size() == 3) CHECK(near(route[1].x, 16) && near(route[1].y, 48));
+    }
+    CHECK(findPath(parse("@#\n#.\n"), {16, 16}, {48, 48}).empty());
+}
+
+void testFindPathWithoutRoute() {
+    const TileMap map = parse("@.#..\n..~..\n..#..\n");
+    CHECK(findPath(map, {16, 16}, {144, 16}).empty());
+    CHECK(findPath(map, {16, 16}, {80, 16}).empty());  // ends in a wall
+    CHECK(findPath(map, {80, 48}, {16, 16}).empty());  // starts in water
+    CHECK(findPath(map, {16, 16}, {-16, 16}).empty());  // ends outside the map
+}
+
+// Walks until the slime is within a sword's reach of a player who stands still.
+bool reaches(Enemy& slime, Rect player, const TileMap& map, float seconds) {
+    for (float time = 0.0f; time < seconds; time += kDt) {
+        if (length(slime.center() - centerOf(player)) <= Enemy::kAttackRange) return true;
+        slime.update(player, map, kDt);
+    }
+    return false;
+}
+
+const char* const kWallBetween =
+    "#########\n"
+    "#.......#\n"
+    "#...#...#\n"
+    "#.s.#.@.#\n"
+    "#########\n";
+
+void testSlimeNoticesOnlyWhatItSees() {
+    const TileMap wall = parse(kWallBetween);
+    const Rect behindWall = squareAt(wall.playerSpawn(), Player::kSize);
+    Enemy blind(wall.enemySpawns()[0].center);
+    for (int i = 0; i < 60; ++i) blind.update(behindWall, wall, kDt);
+    CHECK(isInState(blind, "idle"));
+    CHECK(near(blind.center().x, wall.enemySpawns()[0].center.x));
+
+    // It sees across water, but here there is no way to the other side.
+    const TileMap water = parse("#######\n#@.~.s#\n#######\n");
+    const Rect acrossWater = squareAt(water.playerSpawn(), Player::kSize);
+    Enemy waiting(water.enemySpawns()[0].center);
+    for (int i = 0; i < 60; ++i) waiting.update(acrossWater, water, kDt);
+    CHECK(isInState(waiting, "chase"));
+    CHECK(near(waiting.center().x, water.enemySpawns()[0].center.x));
+    CHECK(waiting.path().empty());
+}
+
+void testSlimeGetsAroundWall() {
+    const TileMap map = parse(kWallBetween);
+    const Rect player = squareAt(map.playerSpawn(), Player::kSize);
+    Enemy slime(map.enemySpawns()[0].center);
+    slime.update(squareAt({48, 48}, Player::kSize), map, kDt);  // sees the player on its side
+    CHECK(slime.path().empty());                                // and walks straight at them
+
+    slime.update(player, map, kDt);
+    CHECK(!slime.path().empty());
+    if (slime.path().empty()) return;
+    CHECK(near(slime.path().back().x, map.playerSpawn().x));
+    CHECK(near(slime.path().back().y, map.playerSpawn().y));
+
+    CHECK(reaches(slime, player, map, Enemy::kMemoryTime));
+    CHECK(slime.path().empty());  // walks straight again at the end
+}
+
+void testSlimeSkipsAheadAndGoesBack() {
+    // The slime starts at the top right and the player is at the bottom, behind the wall.
+    const TileMap map = parse("@..\n.#.\n...\n");
+    const Rect player = squareAt({48, 80}, Player::kSize);
+    Enemy slime({80, 16});
+    slime.update(squareAt({80, 80}, Player::kSize), map, kDt);
+
+    slime.update(player, map, kDt);
+    CHECK(slime.path().size() == 2);  // straight to the corner, not tile by tile
+    if (slime.path().empty()) return;
+    CHECK(near(slime.path().front().x, 80) && near(slime.path().front().y, 80));
+
+    // Pushed above the wall: now it has to go back to the middle of its own tile first.
+    slime.push({-14, 0}, map);
+    slime.update(player, map, kDt);
+    CHECK(slime.path().size() == 4);
+    if (slime.path().empty()) return;
+    CHECK(near(slime.path().front().x, 80) && near(slime.path().front().y, 16));
+    CHECK(reaches(slime, player, map, 2.0f));
+}
+
+void testRouteChangesWithBothTiles() {
+    // Two ways up: on the far left and on the far right.
+    const TileMap map = parse("#########\n#...@...#\n#.#####.#\n#s......#\n#########\n");
+    Enemy slime(map.enemySpawns()[0].center);
+    slime.update(squareAt({200, 112}, Player::kSize), map, kDt);
+
+    slime.update(squareAt({112, 48}, Player::kSize), map, kDt);
+    CHECK(!slime.path().empty());
+    if (slime.path().empty()) return;
+    CHECK(near(slime.path().front().x, 48));   // up on the left
+    CHECK(near(slime.path().back().x, 112));
+
+    slime.update(squareAt({144, 48}, Player::kSize), map, kDt);  // the player walks one tile
+    CHECK(!slime.path().empty());
+    if (slime.path().empty()) return;
+    CHECK(near(slime.path().back().x, 144));
+
+    slime.push({300, 0}, map);  // the slime ends up on the right
+    slime.update(squareAt({144, 48}, Player::kSize), map, kDt);
+    CHECK(!slime.path().empty());
+    if (slime.path().empty()) return;
+    CHECK(near(slime.path().front().x, 240));  // up on the right
+
+    slime.takeHit(1, {1, 0});
+    CHECK(slime.path().empty());  // not chasing now
+}
+
+void testSlimeGetsAroundPool() {
+    World world(parse(
+        "##########\n#........#\n#...~~...#\n#.s.~~.@.#\n#...~~...#\n#........#\n##########\n"));
+    world.update(kStep, {});
+    CHECK(!world.enemies()[0].path().empty());  // sees the player at once, across the water
+    for (int i = 0; i < 300 && !world.player().isHurt(); ++i) world.update(kStep, {});
+    CHECK(world.player().isHurt());
+}
+
+// Steps until it has forgotten a player who went far away after being seen once.
+int stepsUntilIdle(Enemy& slime, const TileMap& map, Vec2 farAway) {
+    int steps = 0;
+    while (!isInState(slime, "idle") && steps < 1000) {
+        slime.update(squareAt(farAway, Player::kSize), map, kDt);
+        ++steps;
+    }
+    return steps;
+}
+
+void testSlimeForgetsPlayer() {
+    const TileMap map = parse("@.............................\n");
+    const Rect near100 = squareAt({116, 16}, Player::kSize);
+    const Vec2 farAway{940, 16};
+
+    Enemy slime({16, 16});
+    CHECK(isInState(slime, "idle"));
+    slime.update(near100, map, kDt);
+    CHECK(isInState(slime, "chase"));
+    int steps = stepsUntilIdle(slime, map, farAway);
+    CHECK(steps >= 299 && steps <= 301);  // 5 s
+    const float x = slime.center().x;
+    CHECK(near(x, 16 + Enemy::kSpeed * Enemy::kMemoryTime, 2.5f));  // chased all that time
+    for (int i = 0; i < 60; ++i) slime.update(squareAt(farAway, Player::kSize), map, kDt);
+    CHECK(near(slime.center().x, x));
+
+    slime.update(squareAt({x + 100, 16}, Player::kSize), map, kDt);  // seen again
+    CHECK(isInState(slime, "chase"));
+    slime.takeHit(1, {1, 0});
+    CHECK(isInState(slime, "hurt"));
+    steps = stepsUntilIdle(slime, map, farAway);
+    CHECK(steps >= 299 && steps <= 301);  // being stunned does not stop the clock
+}
+
+void testStateNames() {
+    World world(parse(kSwordRoom));
+    std::vector<std::string> names{world.enemies()[0].stateName()};
+    for (int i = 0; i < 600 && names.size() < 6; ++i) {
+        world.update(kStep, {});
+        const std::string name = world.enemies()[0].stateName();
+        if (name != names.back()) names.push_back(name);
+    }
+    const std::vector<std::string> expected{"idle",  "chase",   "wind-up",
+                                            "swing", "recover", "chase"};
+    CHECK(names == expected);
+}
+
+// Cheapest cost from a tile to every other one, by repeating until nothing improves.
+std::vector<int> allCosts(const TileMap& map, TilePos start) {
+    std::vector<int> cost(static_cast<std::size_t>(map.width() * map.height()), 1000000);
+    const auto at = [&](int col, int row) -> int& {
+        return cost[static_cast<std::size_t>(row * map.width() + col)];
+    };
+    at(start.col, start.row) = 0;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int row = 0; row < map.height(); ++row) {
+            for (int col = 0; col < map.width(); ++col) {
+                for (int dRow = -1; dRow <= 1; ++dRow) {
+                    for (int dCol = -1; dCol <= 1; ++dCol) {
+                        if (map.isSolid(col, row) || map.isSolid(col + dCol, row + dRow)) continue;
+                        if (map.isSolid(col + dCol, row) || map.isSolid(col, row + dRow)) continue;
+                        const int next = at(col, row) + (dCol != 0 && dRow != 0 ? 14 : 10);
+                        if (next >= at(col + dCol, row + dRow)) continue;
+                        at(col + dCol, row + dRow) = next;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    return cost;
+}
+
+void testFindPathBetweenAllTiles() {
+    const TileMap map = parse("@....#..\n.##..#..\n..~.....\n#...##.#\n...#....\n.#...~..\n");
+    for (int from = 0; from < map.width() * map.height(); ++from) {
+        const TilePos start{from % map.width(), from / map.width()};
+        if (map.isSolid(start)) continue;
+        const std::vector<int> best = allCosts(map, start);
+        for (int to = 0; to < map.width() * map.height(); ++to) {
+            const TilePos goal{to % map.width(), to / map.width()};
+            if (map.isSolid(goal)) continue;
+            const auto route = findPath(map, TileMap::tileCenter(start), TileMap::tileCenter(goal));
+            int cost = 0;
+            for (std::size_t i = 1; i < route.size(); ++i) {
+                const Vec2 way = route[i] - route[i - 1];
+                cost += way.x != 0 && way.y != 0 ? 14 : 10;
+            }
+            CHECK(!route.empty() && cost == best[static_cast<std::size_t>(to)]);
+        }
+    }
+}
+
+void testMemoryIsRefreshed() {
+    const TileMap map = parse("@.............................\n");
+    const Vec2 farAway{940, 16};
+    Enemy slime({16, 16});
+    for (int i = 0; i < 240; ++i) {  // in sight for 4 s
+        slime.update(squareAt(slime.center() + Vec2{100, 0}, Player::kSize), map, kDt);
+    }
+    const int steps = stepsUntilIdle(slime, map, farAway);
+    CHECK(steps >= 299 && steps <= 301);
+}
+
+void testMemoryRunsDuringAttack() {
+    const TileMap map = parse("@.............................\n");
+    Enemy slime({16, 16}, EnemyKind::SwordSlime);
+    slime.update(squareAt({50, 16}, Player::kSize), map, kDt);
+    CHECK(slime.isWindingUp());
+    const int steps = stepsUntilIdle(slime, map, {940, 16});
+    CHECK(steps >= 299 && steps <= 301);
+}
+
+void testSwordSlimeAtCorner() {
+    const TileMap map = parse("@..\n.#.\n...\n");  // the wall is from 32 to 64
+    // They see each other past the corner, but its body does not fit straight through.
+    Enemy slime({60, 20}, EnemyKind::SwordSlime);
+    slime.update(squareAt({78, 46}, Player::kSize), map, kDt);
+    CHECK(slime.isWindingUp());
+    const Vec2 way = Vec2{78, 46} - Vec2{60, 20};
+    CHECK(near(slime.aim().x, way.x / length(way)) && near(slime.aim().y, way.y / length(way)));
+
+    // Just as close, but the corner hides the player it has never seen.
+    Enemy unaware({54, 21}, EnemyKind::SwordSlime);
+    for (int i = 0; i < 30; ++i) unaware.update(squareAt({76, 50}, Player::kSize), map, kDt);
+    CHECK(isInState(unaware, "idle"));
+}
+
+void testEverySlimeHasItsOwnRoute() {
+    World world(parse("#############\n#...........#\n#...~...~...#\n#.s.~.@.~.s.#\n#...~...~...#\n#############\n"));
+    world.update(kStep, {});
+    for (int i = 0; i < 2; ++i) {
+        const Enemy& slime = world.enemies()[static_cast<std::size_t>(i)];
+        CHECK(!slime.path().empty());
+        if (!slime.path().empty()) CHECK(length(slime.path().front() - slime.center()) < 100);
+    }
+    const float left = world.enemies()[0].center().x;
+    const float right = world.enemies()[1].center().x;
+    for (int i = 0; i < 90; ++i) world.update(kStep, {});
+    CHECK(world.enemies()[0].center().x > left + 40);  // each around its own pool
+    CHECK(world.enemies()[1].center().x < right - 40);
+}
+
+// It sees the player past the corner and a body of 16 could walk straight there, but
+// its own body of 20 would catch on the wall.
+void testSlimeUsesItsWholeBodyAtCorners() {
+    const TileMap map = parse("@..\n.#.\n...\n");  // the wall is from 32 to 64
+    const Vec2 player{80, 70};
+    Enemy slime({72.5f, 22});
+    CHECK(canWalkStraight(map, slime.center(), player, 16));
+    slime.update(squareAt(player, Player::kSize), map, kDt);
+    CHECK(!slime.path().empty());  // so it takes the route
+    CHECK(reaches(slime, squareAt(player, Player::kSize), map, 2.0f));
+}
+
+void testMemoryIsRefreshedDuringAttack() {
+    const TileMap map = parse("@.............................\n");
+    Enemy slime({48, 16}, EnemyKind::SwordSlime);
+    slime.update(squareAt({80, 16}, Player::kSize), map, kDt);
+    CHECK(slime.isWindingUp());
+    // For the rest of the attack the player is too far away to hear, but in plain sight.
+    for (int i = 0; i < 60; ++i) slime.update(squareAt({168, 16}, Player::kSize), map, kDt);
+    CHECK(isInState(slime, "recover"));
+    const int steps = stepsUntilIdle(slime, map, {940, 16});
+    CHECK(steps >= 299 && steps <= 301);
+}
+
+void testHitGivesPlayerAway() {
+    const TileMap map = parse(kWallBetween);
+    const Rect behindWall = squareAt(map.playerSpawn(), Player::kSize);
+    Enemy slime(map.enemySpawns()[0].center);
+    slime.update(behindWall, map, kDt);
+    CHECK(isInState(slime, "idle"));
+    slime.takeHit(1, {0, -1});
+    for (int i = 0; i < 30; ++i) slime.update(behindWall, map, kDt);
+    CHECK(isInState(slime, "chase"));
+}
+
+void testHearsPlayerOnlyWhileChasing() {
+    // The player always stays exactly on the other side of the pillar.
+    const TileMap map = parse(kOneWall);
+    const Vec2 pillar{80, 80};
+    Enemy slime({80, 40});
+    slime.update(squareAt({80, 20}, Player::kSize), map, kDt);
+    for (int i = 0; i < 600; ++i) {
+        slime.update(squareAt(pillar * 2.0f - slime.center(), Player::kSize), map, kDt);
+        CHECK(isInState(slime, "chase"));
+    }
+
+    // Just as close, but this one has never seen the player.
+    const TileMap wall = parse("@#s\n");
+    Enemy unaware(wall.enemySpawns()[0].center);
+    unaware.update(squareAt(wall.playerSpawn(), Player::kSize), wall, kDt);
+    CHECK(isInState(unaware, "idle"));
 }
 
 // ---- Upgrades and levels ----
@@ -752,6 +1200,27 @@ void testRealLevels() {
     }
 }
 
+// The player stands at the spawn and every slime of the level has to get there.
+void testEverySlimeFindsTheSpawn() {
+    for (const char* name : {"level1.txt", "level2.txt", "level3.txt"}) {
+        const TileMap map = TileMap::fromFile(std::string("assets/maps/") + name);
+        const Rect player = squareAt(map.playerSpawn(), Player::kSize);
+        for (const EnemySpawn& spawn : map.enemySpawns()) {
+            Enemy slime(spawn.center, spawn.kind);
+            // The far rooms are more than one memory away, so remind it each time it has
+            // forgotten: for one step the player is right where the slime is.
+            for (int reminders = 0; reminders < 12; ++reminders) {
+                slime.update(slime.hitbox(), map, kDt);
+                CHECK(!isInState(slime, "idle"));
+                if (reaches(slime, player, map, Enemy::kMemoryTime)) break;
+            }
+            CHECK(length(slime.center() - map.playerSpawn()) <= Enemy::kAttackRange);
+        }
+    }
+}
+
+// ---- Time ----
+
 void testFixedTimestep() {
     FixedTimestep at144;
     int steps = 0;
@@ -806,6 +1275,29 @@ int main() {
     testSwordSlimeDoesNotAttackThroughWall();
     testSlimesDoNotStack();
     testPushingApartRespectsWalls();
+    testSlimesDoNotBlockEachOther();
+    testTilePositions();
+    testCanWalkStraight();
+    testCanSee();
+    testFindPathIsShortest();
+    testFindPathDoesNotCutCorners();
+    testFindPathWithoutRoute();
+    testSlimeNoticesOnlyWhatItSees();
+    testSlimeGetsAroundWall();
+    testSlimeSkipsAheadAndGoesBack();
+    testRouteChangesWithBothTiles();
+    testSlimeGetsAroundPool();
+    testSlimeForgetsPlayer();
+    testStateNames();
+    testFindPathBetweenAllTiles();
+    testMemoryIsRefreshed();
+    testMemoryRunsDuringAttack();
+    testSwordSlimeAtCorner();
+    testEverySlimeHasItsOwnRoute();
+    testSlimeUsesItsWholeBodyAtCorners();
+    testMemoryIsRefreshedDuringAttack();
+    testHitGivesPlayerAway();
+    testHearsPlayerOnlyWhileChasing();
     testUpgradesStrengthenBothSides();
     testEveryPickCutsBothWays();
     testUpgradesReachTheFight();
@@ -816,6 +1308,7 @@ int main() {
     testClearedLevelIsFrozen();
     testCampaignRejectsBadLevels();
     testRealLevels();
+    testEverySlimeFindsTheSpawn();
     testFixedTimestep();
 
     std::printf("%d checks, %d failed\n", checks, failures);

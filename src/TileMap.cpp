@@ -1,5 +1,6 @@
 #include "TileMap.h"
 
+#include <cmath>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -34,8 +35,7 @@ TileMap TileMap::fromStream(std::istream& in) {
 
         for (int col = 0; col < lineWidth; ++col) {
             const char c = line[static_cast<std::size_t>(col)];
-            const Vec2 tileCenter{(static_cast<float>(col) + 0.5f) * kTileSize,
-                                  (static_cast<float>(row) + 0.5f) * kTileSize};
+            const Vec2 center = tileCenter({col, row});
             switch (c) {
                 case '#': map.tiles_.push_back(Tile::Wall); break;
                 case '~': map.tiles_.push_back(Tile::Water); break;
@@ -44,13 +44,13 @@ TileMap TileMap::fromStream(std::istream& in) {
                     if (hasSpawn) throw std::runtime_error(where + " has a second player spawn '@'");
                     hasSpawn = true;
                     map.tiles_.push_back(Tile::Floor);
-                    map.playerSpawn_ = tileCenter;
+                    map.playerSpawn_ = center;
                     break;
                 case 's':
                 case 'S':
                     map.tiles_.push_back(Tile::Floor);
                     map.enemySpawns_.push_back(
-                        {tileCenter, c == 'S' ? EnemyKind::SwordSlime : EnemyKind::Slime});
+                        {center, c == 'S' ? EnemyKind::SwordSlime : EnemyKind::Slime});
                     break;
                 default:
                     throw std::runtime_error(where + ", column " + std::to_string(col + 1) +
@@ -63,6 +63,16 @@ TileMap TileMap::fromStream(std::istream& in) {
     if (map.height_ == 0) throw std::runtime_error("map is empty");
     if (!hasSpawn) throw std::runtime_error("map has no player spawn '@'");
     return map;
+}
+
+TilePos TileMap::tileHolding(Vec2 point) {
+    return {static_cast<int>(std::floor(point.x / kTileSize)),
+            static_cast<int>(std::floor(point.y / kTileSize))};
+}
+
+Vec2 TileMap::tileCenter(TilePos tile) {
+    return {(static_cast<float>(tile.col) + 0.5f) * kTileSize,
+            (static_cast<float>(tile.row) + 0.5f) * kTileSize};
 }
 
 Tile TileMap::at(int col, int row) const {

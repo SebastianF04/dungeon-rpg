@@ -29,6 +29,7 @@ public:
 private:
     void step(const PlayerInput& input);
     void separateEnemies();
+    bool givesWay(const Enemy& a, const Enemy& b) const;
     void applySwordHits();
     void applyEnemyAttacks();
 
