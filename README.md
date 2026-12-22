@@ -102,4 +102,4 @@ You have 7 hearts at first, and every level starts at full health.
 
 This game was made with AI assistance. I chose the features and rules, playtested each
 version, checked every line of code and decided what went in. Claude Code wrote code and
-tests to my direction, and is credited as co-author in the commits.
+tests to my direction.
