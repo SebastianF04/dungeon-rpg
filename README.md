@@ -2,6 +2,8 @@
 
 A small top-down action RPG in C++20 and [raylib](https://www.raylib.com) 6.2. In progress.
 
+![Dodging a charger, choosing an upgrade and fighting a spitter](docs/gameplay.gif)
+
 **Working now:** three levels, each harder than the last. Kill every slime before the time
 runs out to clear a level, and clear all three to win. Between levels you choose more health
 or more damage, but the slimes get the same kind of upgrade. There are four kinds, and all
