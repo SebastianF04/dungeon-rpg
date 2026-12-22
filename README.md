@@ -2,10 +2,15 @@
 
 A small top-down action RPG in C++20 and [raylib](https://www.raylib.com) 6.2. In progress.
 
-**Working now:** three levels, each with more slimes than the last. Kill every slime to
-clear a level, and clear all three to win. Between levels you choose more health or more
-damage, but the slimes get the same kind of upgrade. Plain slimes hurt you by touch, and
-sword slimes swing back too. Both find their way around walls and pools to get to you.
+**Working now:** three levels, each harder than the last. Kill every slime before the time
+runs out to clear a level, and clear all three to win. Between levels you choose more health
+or more damage, but the slimes get the same kind of upgrade. There are four kinds, and all
+of them find their way around walls and pools to get to you:
+
+- **Slime:** hurts you by touch, like all the others.
+- **Sword slime:** swings back when you are close.
+- **Charger,** from level 2: dashes at you in a straight line.
+- **Spitter,** from level 3: keeps its distance and spits slow shots.
 
 ## Build and run (macOS)
 
@@ -22,8 +27,8 @@ make test    # logic tests with address and undefined-behaviour sanitizers
 | WASD or arrow keys | Move |
 | Space | Attack |
 | 1 or 2 | Pick more health or more damage between levels |
-| R or Enter | Retry the level after dying (you keep your upgrades), or start again after winning |
-| Tab | Show or hide the debug overlay, with every slime's state and route |
+| R or Enter | Retry the level after dying or running out of time (you keep your upgrades), or start again after winning |
+| Tab | Show or hide the debug overlay, with every slime's state and route, and its aim while it warns |
 | Esc | Quit |
 
 You have 7 hearts at first, and every level starts at full health.
@@ -34,16 +39,17 @@ You have 7 hearts at first, and every level starts at full health.
 |---|---|
 | `src/main.cpp` | Opens the window, runs the loop |
 | `src/Game` | Keyboard in, drawing out |
-| `src/Campaign` | The playthrough: level order, upgrade picks, death and winning |
-| `src/World` | One level: map, player and enemies, the steps and the fight rules |
+| `src/Campaign` | The playthrough: level order, upgrade picks, death, time up and winning |
+| `src/World` | One level: map, player, enemies, shots and clock, the steps and the fight rules |
 | `src/Stats.h` | Health and damage of both sides, and what each upgrade adds |
 | `src/Player` | Acceleration, facing, sword swing, health |
-| `src/Enemy` | Slime states: chase, wind-up, swing, recover, hurt |
+| `src/Enemy` | All four kinds of slime: chase, wind-up, attack, recover, hurt |
+| `src/Shot.h` | What a spitter spits: flies straight until it hits something |
 | `src/Navigation` | Finds the way: A* search, straight walks and lines of sight |
 | `src/Collision` | Moves a box through the map, stops at solid tiles |
 | `src/TileMap` | Loads and queries the tile grid |
 | `src/FixedTimestep.h` | Converts frame time into fixed 60 Hz steps |
-| `assets/maps/level1.txt` to `level3.txt` | The levels: `#` wall, `.` floor, `~` water, `@` player, `s` slime, `S` sword slime |
+| `assets/maps/level1.txt` to `level3.txt` | The levels: `#` wall, `.` floor, `~` water, `@` player, `s` slime, `S` sword slime, `c` charger, `p` spitter. A first line like `time 90` sets the time limit in seconds |
 
 - **Game logic never includes raylib.** Only `main` and `Game` do, so everything
   else is tested without a window.
@@ -53,14 +59,26 @@ You have 7 hearts at first, and every level starts at full health.
   tile crossed stops fast objects passing through walls.
 - **One swing, one hit.** The sword is a box that exists for 0.15 s. A slime that is hit
   can't be hit again for 0.2 s, and the next swing comes 0.35 s after the last.
-- **Getting hurt.** A slime's touch or sword costs one heart, or more after damage upgrades,
-  and pushes you away. Then you can't be hurt for a second. A slime that is still stunned
-  from your sword can't hurt you.
-- **Sword slimes warn you.** They stop, raise the sword for 0.45 s with their aim fixed,
-  swing, then rest for 0.6 s. Step back during the warning, or hit first to cancel it.
-- **The screen follows from the world.** `Campaign::phase` works out playing, dead, choosing
-  or won from the level's state instead of storing it, so the two can't disagree. Starting
-  or retrying a level builds a new `World`, so nothing carries over by accident.
+- **Getting hurt.** A slime's touch, sword or shot costs one heart, or more after damage
+  upgrades, and pushes you away. Then you can't be hurt for a second. A slime that is still
+  stunned from your sword can't hurt you.
+- **Every attack warns you.** Sword slimes, chargers and spitters share one state machine,
+  with a row of numbers each: how close, and how long the warning, the attack and the rest.
+  What each adds is small: when it may attack, and what it does during the attack and the
+  rest. The aim is fixed when the warning starts. Get out of the way, or hit first to cancel
+  it. The rest is your opening.
+- **Chargers** need a straight run that their whole body fits through. They show the lane for
+  0.7 s, then dash twice as fast as you can run, about five tiles or until a wall or water
+  stops them. Your sword does nothing during the dash, or you could stand in a corridor and
+  stop every one. Only the middle of a dashing charger hurts, so there is always room to step
+  aside, even in a corridor.
+- **Spitters** warn for 0.6 s and shoot only if they still see you. Walls stop a shot and
+  water doesn't. They back away while they rest, but more slowly than you run.
+- **The clock counts steps, not seconds.** Taking 1/60 s off a number 60 times a second adds
+  up rounding errors. Killing the last slime on the very last step still clears the level.
+- **The screen follows from the world.** `Campaign::phase` works out playing, dead, time up,
+  choosing or won from the level's state instead of storing it, so the two can't disagree.
+  Starting or retrying a level builds a new `World`, so nothing carries over by accident.
 - **Upgrades cut both ways.** Health and damage are in half hearts. More health gives you
   three hearts, but slimes take at least one more hit. More damage kills them faster, but
   each of their hits costs half a heart more. A test checks that no pick is free.
@@ -72,9 +90,9 @@ You have 7 hearts at first, and every level starts at full health.
 - **Slimes can lose you.** They notice you within 180 pixels, or when you hit them. Walls
   block their view and water doesn't. Out of sight, they keep hunting you for 5 seconds,
   or for as long as you stay close enough to hear.
-- **Slimes don't stack.** When two overlap, a waiting slime makes room for a hunting one,
-  and otherwise the one farther from you moves aside. Pushing both by half made them block
-  each other forever at a narrow gap.
+- **Slimes don't stack.** When two overlap, everyone makes room for a dash, a waiting slime
+  makes room for a hunting one, and otherwise the one farther from you moves aside. Pushing
+  both by half made them block each other forever at a narrow gap.
 - **Key presses are queued.** A fast frame may run no simulation step, so `World` keeps
   an attack press until exactly one step has used it.
 

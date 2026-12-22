@@ -27,13 +27,17 @@ private:
 
     Camera2D camera() const;
     void drawMap() const;
+    void drawDashWarnings() const;
     void drawEnemies() const;
-    void drawEnemySwords() const;
+    void drawEnemyAttacks() const;
+    void drawShots() const;
     void drawPlayer() const;
     void drawDebugWorld() const;
     void drawHearts() const;
     void drawLevelStatus() const;
+    void drawCountdown() const;
     void drawDeathScreen() const;
+    void drawTimeUpScreen() const;
     void drawUpgradeScreen() const;
     void drawWinScreen() const;
     void drawDebugText() const;

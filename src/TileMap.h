@@ -8,7 +8,7 @@
 
 enum class Tile { Floor, Wall, Water };
 
-enum class EnemyKind { Slime, SwordSlime };
+enum class EnemyKind { Slime, SwordSlime, Charger, Spitter };
 
 // A place in the grid, counted from the top left.
 struct TilePos {
@@ -25,7 +25,8 @@ struct EnemySpawn {
 
 // A grid of tiles loaded from a text file:
 //   #  wall     .  floor     ~  water (blocks movement)     @  player spawn
-//   s  slime    S  sword slime
+//   s  slime    S  sword slime    c  charger    p  spitter
+// The first line can be a time limit in whole seconds, like "time 90".
 class TileMap {
 public:
     static constexpr int kTileSize = 32;
@@ -49,6 +50,7 @@ public:
     // World position of the centre of the spawn tile.
     Vec2 playerSpawn() const { return playerSpawn_; }
     const std::vector<EnemySpawn>& enemySpawns() const { return enemySpawns_; }
+    float timeLimit() const { return timeLimit_; }  // seconds, 0 for no limit
 
 private:
     int width_ = 0;
@@ -56,4 +58,5 @@ private:
     std::vector<Tile> tiles_;  // row-major
     Vec2 playerSpawn_;
     std::vector<EnemySpawn> enemySpawns_;
+    float timeLimit_ = 0.0f;
 };

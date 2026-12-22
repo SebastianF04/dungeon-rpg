@@ -1,5 +1,6 @@
 #include "World.h"
 
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <utility>
@@ -9,24 +10,32 @@
 static_assert(Enemy::kHurtTime > Player::kSwingTime);
 static_assert(Enemy::kHurtTime < Player::kAttackInterval);
 // Likewise, one slime swing can hurt the player only once.
-static_assert(Player::kHurtTime > Enemy::kSwingTime);
+static_assert(Player::kHurtTime > Enemy::kSwing.time);
+// A dash gets past a player who stands still, from wherever it starts.
+static_assert(Enemy::kDashSpeed * Enemy::kDash.time > Enemy::kDash.range);
 
 World::World(TileMap map, const Upgrades& upgrades)
-    : map_(std::move(map)), player_(map_.playerSpawn(), upgrades.player()) {
+    : map_(std::move(map)),
+      player_(map_.playerSpawn(), upgrades.player()),
+      stepsLeft_(std::lround(map_.timeLimit() / FixedTimestep::kStep)) {
     for (const EnemySpawn& spawn : map_.enemySpawns()) {
         enemies_.emplace_back(spawn.center, spawn.kind, upgrades.enemy());
     }
 }
 
+float World::timeLeft() const {
+    return static_cast<float>(static_cast<double>(stepsLeft_) * FixedTimestep::kStep);
+}
+
 void World::update(double frameSeconds, const PlayerInput& input) {
-    if (player_.isDead()) return;
+    if (isFrozen()) return;
 
     // A key press lasts one frame, but a fast frame may run no steps and a slow
     // one several. Keep the press until exactly one step has used it.
     attackQueued_ = attackQueued_ || input.attack;
 
     const int steps = clock_.advance(frameSeconds);
-    for (int i = 0; i < steps && !player_.isDead(); ++i) {
+    for (int i = 0; i < steps && !isFrozen(); ++i) {
         step({.move = input.move, .attack = attackQueued_});
         attackQueued_ = false;
     }
@@ -37,8 +46,10 @@ void World::step(const PlayerInput& input) {
     player_.update(input, map_, dt);
     for (Enemy& enemy : enemies_) enemy.update(player_.hitbox(), map_, dt);
     separateEnemies();
+    moveShots(dt);
     applySwordHits();     // first, so a slime you hit this step can't hurt you
     applyEnemyAttacks();
+    if (stepsLeft_ > 0) --stepsLeft_;
 }
 
 // Slimes chasing together would end up in one spot and look like a single slime.
@@ -61,11 +72,26 @@ void World::separateEnemies() {
     }
 }
 
-// Whether `a` moves aside for `b`: a waiting slime for a chasing one, otherwise the
-// one farther from the player.
+// Whether `a` moves aside for `b`: anyone for a dash, so that it goes where it was
+// aimed, a waiting slime for a chasing one, otherwise the one farther from the player.
 bool World::givesWay(const Enemy& a, const Enemy& b) const {
+    if (a.isDashing() != b.isDashing()) return b.isDashing();
     if (a.isIdle() != b.isIdle()) return a.isIdle();
     return length(a.center() - player_.center()) > length(b.center() - player_.center());
+}
+
+void World::moveShots(float dt) {
+    for (Shot& shot : shots_) shot.update(dt);
+    // Walls first, so that nobody is hit by a shot that a wall has just stopped.
+    std::erase_if(shots_, [&](const Shot& shot) { return shot.isInWall(map_); });
+
+    const auto hitsPlayer = [&](const Shot& shot) {
+        return shot.touches(player_.center(), Player::kSize);
+    };
+    for (const Shot& shot : shots_) {
+        if (hitsPlayer(shot)) player_.takeHit(shot.damage(), shot.direction());
+    }
+    std::erase_if(shots_, hitsPlayer);
 }
 
 void World::applySwordHits() {
@@ -75,6 +101,7 @@ void World::applySwordHits() {
         if (overlaps(*sword, enemy.hitbox())) enemy.takeHit(player_.damage(), player_.facing());
     }
     std::erase_if(enemies_, [](const Enemy& enemy) { return enemy.isDead(); });
+    if (enemies_.empty()) shots_.clear();  // or one could still kill you after you have won
 }
 
 void World::applyEnemyAttacks() {
@@ -84,7 +111,12 @@ void World::applyEnemyAttacks() {
             player_.takeHit(enemy.damage(), enemy.aim());
         }
 
-        if (enemy.isHurt() || !overlaps(enemy.hitbox(), player_.hitbox())) continue;
+        if (enemy.isSpitting()) {
+            const Vec2 mouth = enemy.center() + enemy.aim() * Enemy::kMouthOffset;
+            shots_.emplace_back(mouth, enemy.aim(), enemy.damage());
+        }
+
+        if (enemy.isHurt() || !overlaps(enemy.touchBox(), player_.hitbox())) continue;
         const Vec2 away = player_.center() - enemy.center();
         const float distance = length(away);
         player_.takeHit(enemy.damage(), distance > 0.0f ? away * (1.0f / distance) : Vec2{});

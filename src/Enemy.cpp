@@ -7,10 +7,21 @@
 
 Enemy::Enemy(Vec2 center, EnemyKind kind, Stats stats)
     : kind_(kind),
+      attack_(attackOf(kind)),
       stats_(stats),
       box_(squareAt(center, kSize)),
       previousCenter_(center),
       health_(stats.maxHealth) {}
+
+Enemy::Attack Enemy::attackOf(EnemyKind kind) {
+    switch (kind) {
+        case EnemyKind::Slime: break;
+        case EnemyKind::SwordSlime: return kSwing;
+        case EnemyKind::Charger: return kDash;
+        case EnemyKind::Spitter: return kSpit;
+    }
+    return {};
+}
 
 void Enemy::update(Rect target, const TileMap& map, float dt) {
     previousCenter_ = this->center();
@@ -25,6 +36,10 @@ void Enemy::update(Rect target, const TileMap& map, float dt) {
         const float speed = kKnockbackSpeed * stateLeft_ / kHurtTime;
         box_ = moveAndCollide(box_, knockback_ * (speed * dt), map).box;
     }
+    if (isDashing()) dash(map, dt);
+    if (state_ == State::Recover && kind_ == EnemyKind::Spitter) {
+        backAway(centerOf(target), map, dt);
+    }
     stateLeft_ = std::max(0.0f, stateLeft_ - dt);
     if (stateLeft_ == 0.0f) enterNextState();
 }
@@ -32,10 +47,10 @@ void Enemy::update(Rect target, const TileMap& map, float dt) {
 // Runs in every state, so a long attack does not make it forget a player in plain sight.
 void Enemy::lookForPlayer(Vec2 player, const TileMap& map, float dt) {
     const float distance = length(player - center());
-    const bool sees = distance <= kSightRange && canSee(map, center(), player);
+    seesPlayer_ = distance <= kSightRange && canSee(map, center(), player);
     // Without this it would give up on a player who keeps circling the same pillar.
     const bool hears = memoryLeft_ > 0.0f && distance <= kHearRange;
-    memoryLeft_ = sees || hears ? kMemoryTime : std::max(0.0f, memoryLeft_ - dt);
+    memoryLeft_ = seesPlayer_ || hears ? kMemoryTime : std::max(0.0f, memoryLeft_ - dt);
 }
 
 Vec2 Enemy::chase(Rect target, const TileMap& map) {
@@ -45,12 +60,42 @@ Vec2 Enemy::chase(Rect target, const TileMap& map) {
     if (memoryLeft_ == 0.0f) return {};
     if (distance > 0.0f) aim_ = directionTo(goal);
 
-    if (kind_ == EnemyKind::SwordSlime && distance <= kAttackRange) {
-        enter(State::WindUp, kWindUpTime);
+    if (canAttack(goal, map)) {
+        enter(State::WindUp, attack_.windUp);
         return {};
     }
     if (overlaps(box_, target)) return {};  // touching: close enough
     return directionTo(nextPoint(goal, map)) * kSpeed;
+}
+
+bool Enemy::canAttack(Vec2 player, const TileMap& map) const {
+    if (length(player - center()) > attack_.range) return false;
+    switch (kind_) {
+        case EnemyKind::Slime: return false;
+        case EnemyKind::SwordSlime: return true;
+        case EnemyKind::Charger: return canWalkStraight(map, center(), player, kSize);
+        case EnemyKind::Spitter: return seesPlayer_;
+    }
+    return false;
+}
+
+void Enemy::dash(const TileMap& map, float dt) {
+    const Vec2 step = aim_ * (kDashSpeed * dt);
+    // moveAndCollide goes sideways first and then up or down. At this speed that detour
+    // would catch on a corner that the straight line just misses.
+    if (canWalkStraight(map, center(), center() + step, kSize)) {
+        box_ = squareAt(center() + step, kSize);
+    } else {
+        push(step, map);
+        stateLeft_ = 0.0f;  // ran into something: the dash is over
+    }
+}
+
+// Only while it rests, so it always shoots first. Backing away before the shot made it step
+// behind a corner and out again for ever. It is slower than the player and walks backwards
+// into walls, so it can always be caught.
+void Enemy::backAway(Vec2 player, const TileMap& map, float dt) {
+    if (length(player - center()) < kKeepAway) push(directionTo(player) * (-kSpeed * dt), map);
 }
 
 Vec2 Enemy::directionTo(Vec2 point) const {
@@ -90,8 +135,14 @@ void Enemy::enter(State state, float seconds) {
 
 void Enemy::enterNextState() {
     switch (state_) {
-        case State::WindUp: enter(State::Swing, kSwingTime); break;
-        case State::Swing: enter(State::Recover, kRecoverTime); break;
+        case State::WindUp:
+            if (kind_ == EnemyKind::Spitter && !seesPlayer_) {
+                enter(State::Chase, 0.0f);  // the player got behind a wall: no shot
+            } else {
+                enter(State::Attack, attack_.time);
+            }
+            break;
+        case State::Attack: enter(State::Recover, attack_.rest); break;
         case State::Recover:
         case State::Hurt:
         case State::Chase: enter(State::Chase, 0.0f); break;
@@ -99,7 +150,7 @@ void Enemy::enterNextState() {
 }
 
 void Enemy::takeHit(int damage, Vec2 direction) {
-    if (isHurt()) return;
+    if (isHurt() || isDashing()) return;
     health_ = std::max(0, health_ - damage);
     knockback_ = direction;
     memoryLeft_ = kMemoryTime;
@@ -107,6 +158,11 @@ void Enemy::takeHit(int damage, Vec2 direction) {
 }
 
 void Enemy::push(Vec2 delta, const TileMap& map) { box_ = moveAndCollide(box_, delta, map).box; }
+
+Rect Enemy::touchBox() const {
+    const bool rests = kind_ == EnemyKind::Charger && state_ == State::Recover;
+    return isDashing() || rests ? squareAt(center(), kDashTouch) : box_;
+}
 
 std::optional<Rect> Enemy::swordHitbox() const {
     if (!isSwinging()) return std::nullopt;
@@ -122,7 +178,7 @@ const char* Enemy::stateName() const {
     switch (state_) {
         case State::Chase: return isIdle() ? "idle" : "chase";
         case State::WindUp: return "wind-up";
-        case State::Swing: return "swing";
+        case State::Attack: return isDashing() ? "dash" : isSpitting() ? "spit" : "swing";
         case State::Recover: return "recover";
         case State::Hurt: return "hurt";
     }

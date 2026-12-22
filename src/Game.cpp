@@ -22,6 +22,9 @@ constexpr Color kHeartEmpty{70, 60, 78, 255};
 constexpr Color kBlade{226, 232, 240, 255};
 constexpr Color kSlime{112, 190, 104, 255};
 constexpr Color kSwordSlime{168, 120, 220, 255};
+constexpr Color kCharger{226, 92, 64, 255};
+constexpr Color kSpitter{236, 104, 172, 255};
+constexpr Color kShot{255, 150, 210, 255};
 constexpr Color kWarning{255, 196, 64, 255};
 
 Vector2 toRaylib(Vec2 v) { return {v.x, v.y}; }
@@ -57,13 +60,76 @@ void drawEnemySword(const Enemy& enemy, Vec2 center) {
         drawSwing(center, enemy.aim(), enemy.swingProgress(), kReach);
     } else if (enemy.isWindingUp()) {
         drawBlade(center, enemy.aim(), 0.0f, kReach, kWarning);
-        // A bold "!" above the head: the player's cue to back off or strike first.
-        const float top = center.y - Enemy::kSize / 2 - 24;
-        DrawRectangleV({center.x - 2, top}, {4, 9}, kWarning);
-        DrawRectangleV({center.x - 2, top + 11}, {4, 4}, kWarning);
     } else {
         drawBlade(center, enemy.aim(), 1.0f, kReach * 0.7f, kBlade);  // held low
     }
+}
+
+// An arrowhead that points along `direction`, about twice `size` long and wide.
+void drawArrow(Vec2 center, Vec2 direction, float size, Color color) {
+    const Vector2 tip = toRaylib(center + direction * (size * 1.3f));
+    const Vector2 notch = toRaylib(center - direction * (size * 0.4f));
+    const Vec2 back = center - direction * size;
+    const Vec2 side = Vec2{-direction.y, direction.x} * size;
+    // Counter-clockwise, or raylib does not draw them.
+    DrawTriangle(tip, toRaylib(back - side), notch, color);
+    DrawTriangle(tip, notch, toRaylib(back + side), color);
+}
+
+// The lane a charger is about to dash through, up to the first wall, with arrows that
+// light up one by one. It dashes just after the last one.
+void drawDashWarning(const Enemy& enemy, Vec2 center, const TileMap& map) {
+    constexpr float kReach = Enemy::kDashSpeed * Enemy::kDash.time + Enemy::kDashTouch / 2;
+    const Vec2 aim = enemy.aim();
+    float length = 0.0f;
+    while (length < kReach && !map.isSolid(TileMap::tileHolding(center + aim * length))) length += 2.0f;
+
+    // As wide as what hurts. That is a square, so it sweeps a wider lane on a diagonal.
+    const float width = Enemy::kDashTouch * (std::fabs(aim.x) + std::fabs(aim.y));
+    DrawLineEx(toRaylib(center), toRaylib(center + aim * length), width, Fade(kWarning, 0.2f));
+    for (float ahead = 24.0f; ahead < length; ahead += 16.0f) {
+        const bool lit = ahead <= length * enemy.windUpProgress();
+        drawArrow(center + aim * ahead, aim, 6.0f, Fade(kWarning, lit ? 0.9f : 0.35f));
+    }
+}
+
+// Lines behind a charger, so that a dash never looks like walking.
+void drawDashStreaks(Vec2 center, Vec2 direction) {
+    const Vec2 side{-direction.y, direction.x};
+    for (const float offset : {-8.0f, 0.0f, 8.0f}) {
+        const Vec2 start = center - direction * 14.0f + side * offset;
+        DrawLineEx(toRaylib(start), toRaylib(start - direction * 22.0f), 2.0f, Fade(kWarning, 0.7f));
+    }
+}
+
+void drawShot(Vec2 center, float radius) {
+    DrawCircleV(toRaylib(center), radius + 1.5f, kEye);
+    DrawCircleV(toRaylib(center), radius, kShot);
+    DrawCircleV(toRaylib(center), radius * 0.5f, RAYWHITE);
+}
+
+// Told apart by shape, not only by colour: a ball (with a sword or without), an arrowhead
+// that points where it will dash, or a box with a snout that points where it will spit.
+void drawEnemyBody(const Enemy& enemy, Vec2 center) {
+    constexpr float kRadius = Enemy::kSize / 2;
+    const auto color = [&](Color own) { return enemy.isHurt() ? RAYWHITE : own; };
+    switch (enemy.kind()) {
+        case EnemyKind::Slime: DrawCircleV(toRaylib(center), kRadius, color(kSlime)); break;
+        case EnemyKind::SwordSlime: DrawCircleV(toRaylib(center), kRadius, color(kSwordSlime)); break;
+        case EnemyKind::Charger:
+            if (enemy.isDashing()) drawDashStreaks(center, enemy.aim());
+            // In the colour of the warning during a dash, when nothing can hurt it.
+            drawArrow(center, enemy.aim(), kRadius + 2,
+                      color(enemy.isDashing() ? kWarning : kCharger));
+            break;
+        case EnemyKind::Spitter:
+            DrawLineEx(toRaylib(center), toRaylib(center + enemy.aim() * Enemy::kMouthOffset), 10.0f,
+                       color(kSpitter));
+            DrawRectangleRec({center.x - 9, center.y - 9, 18, 18}, color(kSpitter));
+            break;
+    }
+    DrawCircleV(toRaylib(center + Vec2{-3.5f, -1.0f}), 2.0f, kEye);
+    DrawCircleV(toRaylib(center + Vec2{3.5f, -1.0f}), 2.0f, kEye);
 }
 
 // The route a slime follows and the name of its state, for the debug overlay.
@@ -78,7 +144,7 @@ void drawEnemyThoughts(const Enemy& enemy) {
     constexpr int kFontSize = 10;  // drawn at twice that, like everything in the world
     const char* const name = enemy.stateName();
     const float left = enemy.center().x - static_cast<float>(MeasureText(name, kFontSize)) / 2;
-    const float top = enemy.center().y - Enemy::kSize / 2 - 36;  // clear of the "!"
+    const float top = enemy.center().y - Enemy::kSize / 2 - 40;  // clear of the "!"
     DrawTextEx(GetFontDefault(), name, {left, top}, kFontSize, 1.0f, RAYWHITE);
 }
 
@@ -140,6 +206,7 @@ void Game::handleKeys() {
     switch (campaign_.phase()) {
         case Campaign::Phase::Playing: break;
         case Campaign::Phase::Dead:
+        case Campaign::Phase::TimeUp:
             if (again) campaign_.retryLevel();
             break;
         case Campaign::Phase::ChoosingUpgrade:
@@ -172,9 +239,11 @@ void Game::draw() const {
     ClearBackground(kBackground);
     BeginMode2D(camera());
     drawMap();
+    drawDashWarnings();
     drawEnemies();
     drawPlayer();
-    drawEnemySwords();
+    drawEnemyAttacks();
+    drawShots();
     if (debug_) drawDebugWorld();
     EndMode2D();
 
@@ -183,10 +252,12 @@ void Game::draw() const {
     if (debug_) drawDebugText();
     switch (campaign_.phase()) {
         case Campaign::Phase::Playing:
+            drawCountdown();
             DrawText("WASD / arrows: move    Space: attack    Tab: debug    Esc: quit", 12,
                      GetScreenHeight() - 28, 18, Fade(RAYWHITE, 0.7f));
             break;
         case Campaign::Phase::Dead: drawDeathScreen(); break;
+        case Campaign::Phase::TimeUp: drawTimeUpScreen(); break;
         case Campaign::Phase::ChoosingUpgrade: drawUpgradeScreen(); break;
         case Campaign::Phase::Won: drawWinScreen(); break;
     }
@@ -216,18 +287,22 @@ void Game::drawMap() const {
     }
 }
 
+// On the floor, so that they never hide the player they warn.
+void Game::drawDashWarnings() const {
+    for (const Enemy& enemy : world().enemies()) {
+        if (enemy.kind() == EnemyKind::Charger && enemy.isWindingUp()) {
+            drawDashWarning(enemy, enemy.renderCenter(world().alpha()), world().map());
+        }
+    }
+}
+
 void Game::drawEnemies() const {
     for (const Enemy& enemy : world().enemies()) {
         const Vec2 center = enemy.renderCenter(world().alpha());
         const float radius = Enemy::kSize / 2;
 
-        const bool hasSword = enemy.kind() == EnemyKind::SwordSlime;
-
         drawShadow(center, radius);
-        DrawCircleV(toRaylib(center), radius,
-                    enemy.isHurt() ? RAYWHITE : hasSword ? kSwordSlime : kSlime);
-        DrawCircleV(toRaylib(center + Vec2{-3.5f, -1.0f}), 2.0f, kEye);
-        DrawCircleV(toRaylib(center + Vec2{3.5f, -1.0f}), 2.0f, kEye);
+        drawEnemyBody(enemy, center);
 
         // Health bar, once it has been hit.
         if (enemy.health() < enemy.maxHealth()) {
@@ -239,12 +314,27 @@ void Game::drawEnemies() const {
     }
 }
 
-// After every body, so that nobody standing in front can hide the warning.
-void Game::drawEnemySwords() const {
+// After every body, so that nobody standing in front can hide a warning.
+void Game::drawEnemyAttacks() const {
     for (const Enemy& enemy : world().enemies()) {
-        if (enemy.kind() == EnemyKind::SwordSlime) {
-            drawEnemySword(enemy, enemy.renderCenter(world().alpha()));
+        const Vec2 center = enemy.renderCenter(world().alpha());
+        if (enemy.kind() == EnemyKind::SwordSlime) drawEnemySword(enemy, center);
+        if (!enemy.isWindingUp()) continue;
+
+        if (enemy.kind() == EnemyKind::Spitter) {  // the shot swells in its mouth
+            drawShot(center + enemy.aim() * Enemy::kMouthOffset,
+                     enemy.windUpProgress() * Shot::kSize / 2);
         }
+        // A bold "!" above the head: the player's cue to get out of the way or strike first.
+        const float top = center.y - Enemy::kSize / 2 - 28;
+        DrawRectangleV({center.x - 2, top}, {4, 9}, kWarning);
+        DrawRectangleV({center.x - 2, top + 11}, {4, 4}, kWarning);
+    }
+}
+
+void Game::drawShots() const {
+    for (const Shot& shot : world().shots()) {
+        drawShot(shot.renderCenter(world().alpha()), Shot::kSize / 2);
     }
 }
 
@@ -284,7 +374,14 @@ void Game::drawDebugWorld() const {
     for (const Enemy& enemy : world().enemies()) {
         drawOutline(enemy.hitbox(), RED);
         if (const auto sword = enemy.swordHitbox()) drawOutline(*sword, ORANGE);
+        if (enemy.touchBox().w < Enemy::kSize) drawOutline(enemy.touchBox(), ORANGE);
+        if (enemy.isWindingUp()) {  // where the attack will go
+            DrawLineV(toRaylib(enemy.center()), toRaylib(enemy.center() + enemy.aim() * 40.0f), ORANGE);
+        }
         DrawCircleLinesV(toRaylib(enemy.center()), Enemy::kSightRange, Fade(RED, 0.6f));
+    }
+    for (const Shot& shot : world().shots()) {
+        DrawCircleLinesV(toRaylib(shot.center()), Shot::kSize / 2, ORANGE);
     }
     for (const Enemy& enemy : world().enemies()) drawEnemyThoughts(enemy);
     DrawLineV(toRaylib(player.center()), toRaylib(player.center() + player.velocity() * 0.2f), YELLOW);
@@ -292,16 +389,17 @@ void Game::drawDebugWorld() const {
 
 void Game::drawHearts() const {
     constexpr int kSize = 26;
-    constexpr int kTop = 12;
+    constexpr int kPerRow = 7;  // in a small window a longer row would reach the countdown
     const Player& player = world().player();
     for (int i = 0; i < player.maxHealth() / kHealthPerHeart; ++i) {
-        const int left = 12 + i * (kSize + 6);
-        const Vector2 corner{static_cast<float>(left), static_cast<float>(kTop)};
+        const int left = 12 + i % kPerRow * (kSize + 6);
+        const int top = 12 + i / kPerRow * (kSize + 6);
+        const Vector2 corner{static_cast<float>(left), static_cast<float>(top)};
         const int filled = player.health() - i * kHealthPerHeart;  // of this heart
 
         drawHeart(corner, kSize, filled >= kHealthPerHeart ? kHeart : kHeartEmpty);
         if (filled == 1) {  // half: a full heart, cut off down the middle
-            BeginScissorMode(left, kTop, kSize / 2, kSize);
+            BeginScissorMode(left, top, kSize / 2, kSize);
             drawHeart(corner, kSize, kHeart);
             EndScissorMode();
         }
@@ -316,10 +414,34 @@ void Game::drawLevelStatus() const {
     drawRight(TextFormat("Slimes left: %d", static_cast<int>(world().enemies().size())), 40);
 }
 
+// The last ten seconds are larger and on red, and jump a little as each one starts.
+void Game::drawCountdown() const {
+    if (world().map().timeLimit() == 0.0f) return;
+    const float left = world().timeLeft();
+    const int seconds = static_cast<int>(std::ceil(left));  // rounded up, so 0 means time is up
+    const bool hurry = seconds <= 10;
+    const bool jump = hurry && static_cast<float>(seconds) - left < 0.15f;
+
+    constexpr int kTop = 8;
+    constexpr int kWidth = 110;
+    const int fontSize = jump ? 70 : hurry ? 60 : 40;
+    DrawRectangle((GetScreenWidth() - kWidth) / 2, kTop, kWidth, fontSize + 8,
+                  Fade(hurry ? kHeart : BLACK, 0.6f));  // see-through: an enemy may be behind it
+    drawCenteredText(hurry ? TextFormat("%d", seconds) : TextFormat("%d:%02d", seconds / 60, seconds % 60),
+                     kTop + 6, fontSize, RAYWHITE);
+}
+
 void Game::drawDeathScreen() const {
     drawBackdrop({40, 6, 14, 190});
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("You died", middle - 70, 72, kHeart);
+    drawCenteredText("R or Enter: try again    Esc: quit", middle + 24, 24, RAYWHITE);
+}
+
+void Game::drawTimeUpScreen() const {
+    drawBackdrop({48, 32, 6, 190});
+    const int middle = GetScreenHeight() / 2;
+    drawCenteredText("Time's up", middle - 70, 72, kWarning);
     drawCenteredText("R or Enter: try again    Esc: quit", middle + 24, 24, RAYWHITE);
 }
 
@@ -360,11 +482,12 @@ void Game::drawDebugText() const {
     const Player& player = world().player();
     const Vec2 pos = player.center();
     const Vec2 vel = player.velocity();
-    DrawRectangle(8, 48, 300, 96, Fade(BLACK, 0.7f));
+    const int top = GetScreenHeight() - 130;  // no screen draws here, even in a small window
+    DrawRectangle(8, top, 300, 96, Fade(BLACK, 0.7f));
     DrawText(TextFormat("%d fps  %.2f ms", GetFPS(), static_cast<double>(GetFrameTime()) * 1000.0),
-             16, 56, 18, GREEN);
+             16, top + 8, 18, GREEN);
     const TilePos tile = TileMap::tileHolding(pos);
-    DrawText(TextFormat("tile  %d, %d", tile.col, tile.row), 16, 84, 18, RAYWHITE);
+    DrawText(TextFormat("tile  %d, %d", tile.col, tile.row), 16, top + 36, 18, RAYWHITE);
     DrawText(TextFormat("vel   %.0f, %.0f", static_cast<double>(vel.x), static_cast<double>(vel.y)),
-             16, 112, 18, RAYWHITE);
+             16, top + 64, 18, RAYWHITE);
 }

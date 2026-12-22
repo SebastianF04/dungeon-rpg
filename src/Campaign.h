@@ -12,7 +12,7 @@
 // everybody is. Knows nothing about raylib.
 class Campaign {
 public:
-    enum class Phase { Playing, Dead, ChoosingUpgrade, Won };
+    enum class Phase { Playing, Dead, TimeUp, ChoosingUpgrade, Won };
 
     // Throws std::runtime_error if there are no levels or one has no enemies.
     explicit Campaign(std::vector<TileMap> levels);
@@ -25,7 +25,7 @@ public:
 
     // Each of these works only in the phase it belongs to.
     void choose(Upgrade pick);  // ChoosingUpgrade: starts the next level at full health
-    void retryLevel();          // Dead: same level, upgrades kept
+    void retryLevel();          // Dead or TimeUp: same level, upgrades kept
     void newGame();             // Won: back to level 1 without upgrades
 
     const World& world() const { return world_; }

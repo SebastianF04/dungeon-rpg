@@ -23,9 +23,10 @@ Campaign::Campaign(std::vector<TileMap> levels)
     : levels_(checked(std::move(levels))), world_(levels_.front()) {}
 
 Campaign::Phase Campaign::phase() const {
+    // The clock comes last: a kill on the very step it runs out still counts.
     if (world_.player().isDead()) return Phase::Dead;
-    if (!world_.isCleared()) return Phase::Playing;
-    return level_ + 1 < levels_.size() ? Phase::ChoosingUpgrade : Phase::Won;
+    if (world_.isCleared()) return level_ + 1 < levels_.size() ? Phase::ChoosingUpgrade : Phase::Won;
+    return world_.isTimeUp() ? Phase::TimeUp : Phase::Playing;
 }
 
 void Campaign::update(double frameSeconds, const PlayerInput& input) {
@@ -39,7 +40,7 @@ void Campaign::choose(Upgrade pick) {
 }
 
 void Campaign::retryLevel() {
-    if (phase() == Phase::Dead) startLevel(level_);
+    if (phase() == Phase::Dead || phase() == Phase::TimeUp) startLevel(level_);
 }
 
 void Campaign::newGame() {

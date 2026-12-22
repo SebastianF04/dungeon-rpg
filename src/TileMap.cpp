@@ -2,8 +2,28 @@
 
 #include <cmath>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+
+namespace {
+
+// Reads the seconds from a line like "time 90".
+float parseTimeLimit(const std::string& line) {
+    std::istringstream in(line);
+    std::string word;
+    std::string extra;
+    int seconds = 0;
+    in >> word >> seconds;
+    // Reading `extra` works only if something follows the number, like the s in "90s".
+    if (word != "time" || !in || seconds <= 0 || in >> extra) {
+        throw std::runtime_error("bad time limit '" + line +
+                                 "', expected whole seconds above zero, like 'time 90'");
+    }
+    return static_cast<float>(seconds);
+}
+
+}  // namespace
 
 TileMap TileMap::fromFile(const std::filesystem::path& path) {
     std::ifstream in(path);
@@ -19,13 +39,21 @@ TileMap TileMap::fromStream(std::istream& in) {
     TileMap map;
     bool hasSpawn = false;
     std::string line;
+    int lineNumber = 0;
 
     while (std::getline(in, line)) {
+        ++lineNumber;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
 
+        // Above the map and only once: further down, "time" is a row of unknown tiles.
+        if (map.height_ == 0 && map.timeLimit_ == 0.0f && line.starts_with("time")) {
+            map.timeLimit_ = parseTimeLimit(line);
+            continue;
+        }
+
         const int row = map.height_;
-        const std::string where = "map row " + std::to_string(row + 1);
+        const std::string where = "map line " + std::to_string(lineNumber);
         const int lineWidth = static_cast<int>(line.size());
         if (row == 0) map.width_ = lineWidth;
         if (lineWidth != map.width_) {
@@ -36,6 +64,10 @@ TileMap TileMap::fromStream(std::istream& in) {
         for (int col = 0; col < lineWidth; ++col) {
             const char c = line[static_cast<std::size_t>(col)];
             const Vec2 center = tileCenter({col, row});
+            const auto addEnemy = [&](EnemyKind kind) {
+                map.tiles_.push_back(Tile::Floor);
+                map.enemySpawns_.push_back({center, kind});
+            };
             switch (c) {
                 case '#': map.tiles_.push_back(Tile::Wall); break;
                 case '~': map.tiles_.push_back(Tile::Water); break;
@@ -46,12 +78,10 @@ TileMap TileMap::fromStream(std::istream& in) {
                     map.tiles_.push_back(Tile::Floor);
                     map.playerSpawn_ = center;
                     break;
-                case 's':
-                case 'S':
-                    map.tiles_.push_back(Tile::Floor);
-                    map.enemySpawns_.push_back(
-                        {center, c == 'S' ? EnemyKind::SwordSlime : EnemyKind::Slime});
-                    break;
+                case 's': addEnemy(EnemyKind::Slime); break;
+                case 'S': addEnemy(EnemyKind::SwordSlime); break;
+                case 'c': addEnemy(EnemyKind::Charger); break;
+                case 'p': addEnemy(EnemyKind::Spitter); break;
                 default:
                     throw std::runtime_error(where + ", column " + std::to_string(col + 1) +
                                              ": unknown tile '" + c + "'");

@@ -8,6 +8,7 @@
 #include "TileMap.h"
 #include "World.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -56,6 +57,13 @@ const char* const kBoxRoom =
     "#...#\n"
     "#####\n";
 
+const char* const kWallBetween =
+    "#########\n"
+    "#.......#\n"
+    "#...#...#\n"
+    "#.s.#.@.#\n"
+    "#########\n";
+
 void testMapLoading() {
     const TileMap map = parse("####\r\n#@~#\r\n####\r\n");  // Windows line endings
     CHECK(map.width() == 4);
@@ -76,20 +84,38 @@ void testMapLoading() {
 void testMapErrors() {
     CHECK(parseError("") == "map is empty");
     CHECK(parseError("...\n") == "map has no player spawn '@'");
-    CHECK(parseError("@.@\n") == "map row 1 has a second player spawn '@'");
-    CHECK(parseError("@..\n..\n") == "map row 2 is 2 tiles wide, expected 3");
-    CHECK(parseError("@.\n.x\n") == "map row 2, column 2: unknown tile 'x'");
+    CHECK(parseError("@.@\n") == "map line 1 has a second player spawn '@'");
+    CHECK(parseError("@..\n..\n") == "map line 2 is 2 tiles wide, expected 3");
+    CHECK(parseError("@.\n.x\n") == "map line 2, column 2: unknown tile 'x'");
 }
 
 void testEnemySpawns() {
-    const TileMap map = parse("@.s\nS..\n");
-    CHECK(map.enemySpawns().size() == 2);
+    const TileMap map = parse("@.s\nScp\n");
+    CHECK(map.enemySpawns().size() == 4);
     const EnemySpawn first = map.enemySpawns()[0];
     const EnemySpawn second = map.enemySpawns()[1];
     CHECK(near(first.center.x, 80) && near(first.center.y, 16) && first.kind == EnemyKind::Slime);
     CHECK(near(second.center.x, 16) && near(second.center.y, 48));
     CHECK(second.kind == EnemyKind::SwordSlime);
-    CHECK(map.at(2, 0) == Tile::Floor);
+    CHECK(map.enemySpawns()[2].kind == EnemyKind::Charger);
+    CHECK(map.enemySpawns()[3].kind == EnemyKind::Spitter);
+    CHECK(map.at(2, 0) == Tile::Floor && map.at(1, 1) == Tile::Floor && map.at(2, 1) == Tile::Floor);
+}
+
+void testMapTimeLimit() {
+    const TileMap map = parse("time 90\r\n@.s\r\n");
+    CHECK(near(map.timeLimit(), 90));
+    CHECK(map.height() == 1 && near(map.playerSpawn().y, 16));  // not a row of the map
+    CHECK(near(parse("@.s\n").timeLimit(), 0));
+
+    for (const std::string bad : {"time", "time 0", "time -5", "time 1.5", "time 90s", "time 9 0",
+                                  "timer 90", "time 99999999999"}) {
+        CHECK(parseError(bad + "\n@.s\n") ==
+              "bad time limit '" + bad + "', expected whole seconds above zero, like 'time 90'");
+    }
+    // Only once, and only above the map.
+    CHECK(parseError("time 90\ntime 80\n@.s\n") == "map line 2, column 1: unknown tile 't'");
+    CHECK(parseError("@.s....\ntime 90\n") == "map line 2, column 1: unknown tile 't'");
 }
 
 void testOverlaps() {
@@ -397,6 +423,20 @@ void testStunnedSlimeCannotHurt() {
     CHECK(world.player().health() == kPlayerBase.maxHealth);
 }
 
+// You swing at every moment before and after it arrives. When both would hit on the same
+// step, only you do.
+void testYourHitCountsFirst() {
+    for (int wait = 0; wait < 20; ++wait) {
+        World world(parse("#####\n#@s.#\n#####\n"));
+        world.update(kStep, {.move = {1, 0}});
+        for (int i = 0; i < wait; ++i) world.update(kStep, {});
+        const bool tooLate = world.player().isHurt();
+        world.update(kStep, {.attack = true});
+        CHECK(world.enemies()[0].isHurt() || tooLate);
+        CHECK(world.player().isHurt() == tooLate);
+    }
+}
+
 void testDeathFreezesTheWorld() {
     World world(parse(kSlimeNextDoor));
     int steps = 0;
@@ -489,6 +529,16 @@ void testHittingCancelsAttack() {
     CHECK(world.player().health() == kPlayerBase.maxHealth);
 }
 
+void testHitDuringSwing() {
+    const TileMap map = parse(kBoxRoom);
+    const Rect player = squareAt({96, 80}, Player::kSize);
+    Enemy slime({64, 80}, EnemyKind::SwordSlime);
+    for (int i = 0; i < 60 && !slime.isSwinging(); ++i) slime.update(player, map, kDt);
+    CHECK(slime.isSwinging());
+    slime.takeHit(1, {-1, 0});  // only a dash cannot be stopped
+    CHECK(slime.isHurt() && slime.health() == slime.maxHealth() - 1);
+}
+
 void testPlainSlimeNeverSwings() {
     World world(parse(kSlimeNextDoor));
     for (int i = 0; i < 600; ++i) {
@@ -511,6 +561,543 @@ void testSwordSlimeDoesNotAttackThroughWall() {
         CHECK(!slime.isWindingUp());
     }
     CHECK(isInState(slime, "chase"));  // it had not just forgotten
+}
+
+// ---- Charger ----
+
+constexpr Vec2 kDirections[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+
+const char* const kLongHall = "################\n#..............#\n#@.c...........#\n#..............#\n"
+                              "################\n";
+
+void testChargerAttackCycle() {
+    // Dashes to the right, where there is room, over a player who stands still.
+    const TileMap map = parse(kLongHall);
+    const Rect player = squareAt({200, 85}, Player::kSize);
+    Enemy charger(map.enemySpawns()[0].center, EnemyKind::Charger);
+    const Vec2 start = charger.center();
+
+    charger.update(player, map, kDt);
+    CHECK(charger.isWindingUp() && isInState(charger, "wind-up"));
+    const Vec2 aim = charger.aim();
+    const Vec2 way = centerOf(player) - start;
+    CHECK(near(aim.x, way.x / length(way)) && near(aim.y, way.y / length(way)));
+
+    // The player walks away during the warning: the aim stays where it was.
+    const Rect gone = squareAt({200, 50}, Player::kSize);
+    int warning = 0, dash = 0, rest = 0;
+    for (; charger.isWindingUp() && warning < 100; ++warning) charger.update(gone, map, kDt);
+    CHECK(near(charger.center().x, start.x) && near(charger.center().y, start.y));
+    CHECK(charger.isDashing() && isInState(charger, "dash"));
+    CHECK(near(charger.touchBox().w, Enemy::kDashTouch));
+    for (; charger.isDashing() && dash < 100; ++dash) charger.update(gone, map, kDt);
+    CHECK(near(charger.touchBox().w, Enemy::kDashTouch));  // still, until it has rested
+    const Vec2 end = charger.center();
+    CHECK(near(end.x - start.x, aim.x * Enemy::kDashSpeed * Enemy::kDash.time, 7.0f));  // one step
+    CHECK(near(end.y - start.y, (end.x - start.x) * aim.y / aim.x));  // in a straight line
+    for (; isInState(charger, "recover") && rest < 100; ++rest) charger.update(gone, map, kDt);
+    CHECK(near(charger.center().x, end.x) && near(charger.center().y, end.y));
+    CHECK(near(charger.touchBox().w, Enemy::kSize));
+
+    CHECK(warning >= 41 && warning <= 43);  // 0.7 s
+    CHECK(dash >= 26 && dash <= 28);        // 0.45 s
+    CHECK(rest >= 59 && rest <= 61);        // 1 s
+}
+
+void testChargerNeedsClearRun() {
+    // It sees the player across the pool, but it has to walk around it first.
+    const TileMap map = parse("########\n#......#\n#.c~.@.#\n#......#\n########\n");
+    const Rect player = squareAt(map.playerSpawn(), Player::kSize);
+    Enemy charger(map.enemySpawns()[0].center, EnemyKind::Charger);
+    charger.update(player, map, kDt);
+    CHECK(isInState(charger, "chase") && !charger.path().empty());
+    for (int i = 0; i < 300 && !charger.isWindingUp(); ++i) charger.update(player, map, kDt);
+    CHECK(charger.isWindingUp());
+    CHECK(canWalkStraight(map, charger.center(), centerOf(player), Enemy::kSize));
+
+    const TileMap hall = parse(kLongHall);
+    const float x = 48 + Enemy::kDash.range;
+    for (const float beyond : {1.0f, -1.0f}) {  // too far away to dash, then just near enough
+        Enemy other({x + beyond, 80}, EnemyKind::Charger);
+        other.update(squareAt({48, 80}, Player::kSize), hall, kDt);
+        CHECK(other.isWindingUp() == (beyond < 0));
+    }
+}
+
+// Runs the attack against a player who starts to walk a while after the warning.
+bool dashHits(const TileMap& map, Vec2 chargerAt, Vec2 playerAt, Vec2 direction, float reaction) {
+    Enemy charger(chargerAt, EnemyKind::Charger);
+    Player player(playerAt);
+    charger.update(player.hitbox(), map, kDt);
+    CHECK(charger.isWindingUp());
+    for (float time = 0.0f; charger.isWindingUp() || charger.isDashing(); time += kDt) {
+        player.update({.move = time < reaction ? Vec2{} : direction}, map, kDt);
+        charger.update(player.hitbox(), map, kDt);
+        if (overlaps(charger.touchBox(), player.hitbox())) return true;
+    }
+    return false;
+}
+
+void testSteppingAsideAvoidsDash() {
+    // A corridor two tiles wide, where there is only just room, and a room with corners.
+    // The bodies start at every free place, from wall to wall.
+    for (const char* text : {"##########\n#@.......#\n#........#\n##########\n",
+                             "#######\n#@....#\n#.....#\n#.....#\n#.....#\n#######\n"}) {
+        const TileMap map = parse(text);
+        const float bottom = static_cast<float>((map.height() - 1) * TileMap::kTileSize);
+        for (float chargerY = 42; chargerY <= bottom - 10; chargerY += 5.5f) {
+            for (float playerY = 43; playerY <= bottom - 11; playerY += 5.25f) {
+                for (const float playerX : {43.0f, 70.0f, 100.0f, 130.0f}) {
+                    const Vec2 from{160, chargerY};
+                    const Vec2 player{playerX, playerY};
+                    if (length(player - from) > Enemy::kDash.range) continue;
+                    if (overlaps(squareAt(from, Enemy::kSize), squareAt(player, Player::kSize))) continue;
+                    CHECK(dashHits(map, from, player, {}, 0.0f));  // standing still never does
+                    bool avoided = false;
+                    for (const Vec2 direction : kDirections) {
+                        avoided = avoided || !dashHits(map, from, player, direction, 0.35f);
+                    }
+                    CHECK(avoided);
+                }
+            }
+        }
+    }
+}
+
+// In a corridor two tiles wide, a plain step to the side with more room is enough. From
+// closer than this the dash can come in at such a slant that it takes another key.
+void testSteppingAsideInCorridor() {
+    const TileMap map = parse("##########\n#@.......#\n#........#\n##########\n");
+    for (float chargerY = 42; chargerY <= 86; chargerY += 4) {
+        for (float playerY = 43; playerY <= 85; playerY += 3) {
+            for (const float distance : {80.0f, 100.0f, 120.0f}) {
+                const Vec2 side{0, playerY > 64 ? -1.0f : 1.0f};  // the middle is at 64
+                CHECK(!dashHits(map, {70 + distance, chargerY}, {70, playerY}, side, 0.25f));
+            }
+        }
+    }
+}
+
+void testDashHurtsOnceAndGoesThrough() {
+    World world(parse("################\n#..............#\n#......c..@....#\n#..............#\n"
+                      "################\n"));
+    CHECK(waitForWindUp(world));
+    const Enemy& charger = world.enemies()[0];
+    while (charger.isWindingUp()) world.update(kStep, {});
+    CHECK(world.player().health() == kPlayerBase.maxHealth);
+    while (charger.isDashing()) world.update(kStep, {});
+    CHECK(world.player().health() == kPlayerBase.maxHealth - kEnemyBase.damage);
+    CHECK(charger.center().x > world.player().center().x);  // out of a camper's reach
+}
+
+// It warns as soon as its body fits past the corner, so it often only just misses it.
+void testDashGetsPastCorner() {
+    const TileMap map = parse("#######\n#.....#\n#.....#\n#..#..#\n#c.#.@#\n#######\n");
+    for (float x = 139; x <= 181; x += 3) {
+        for (float y = 43; y <= 85; y += 3) {
+            const Rect player = squareAt({x, y}, Player::kSize);
+            Enemy charger(map.enemySpawns()[0].center, EnemyKind::Charger);
+            charger.takeHit(1, {});  // now it knows where the player is
+            for (int i = 0; i < 600 && !charger.isDashing(); ++i) charger.update(player, map, kDt);
+            CHECK(charger.isDashing());
+            bool hit = false;
+            while (charger.isDashing()) {
+                charger.update(player, map, kDt);
+                hit = hit || overlaps(charger.touchBox(), player);
+                // The whole body stays out of the walls, not only its middle.
+                CHECK(canWalkStraight(map, charger.center(), charger.center(), Enemy::kSize));
+            }
+            CHECK(hit);  // standing still never helps
+        }
+    }
+}
+
+void testWallsAndWaterStopDash() {
+    // To the left, up, and up into water, with the player right at the end.
+    for (const char* text : {"#####\n#.@c#\n#####\n", "###\n#.#\n#@#\n#c#\n###\n",
+                             "~~~\n~.~\n~@~\n~c~\n~~~\n"}) {
+        const TileMap map = parse(text);
+        Enemy charger(map.enemySpawns()[0].center, EnemyKind::Charger);
+        const Rect player = squareAt(map.playerSpawn(), Player::kSize);
+        charger.update(player, map, kDt);
+        while (charger.isWindingUp()) charger.update(player, map, kDt);
+        int steps = 0;
+        for (; charger.isDashing() && steps < 100; ++steps) charger.update(player, map, kDt);
+        CHECK(steps < 15);  // rests at once instead of pushing against it
+        CHECK(isInState(charger, "recover"));
+        CHECK(near(charger.hitbox().x, map.width() > 3 ? 32.0f : 38.0f));
+        CHECK(near(charger.hitbox().y, map.width() > 3 ? 38.0f : 32.0f));
+    }
+}
+
+void testHitCancelsDashOnlyDuringWarning() {
+    const TileMap map = parse(kLongHall);
+    const Rect player = squareAt({48, 80}, Player::kSize);
+    Enemy charger(map.enemySpawns()[0].center, EnemyKind::Charger);
+    charger.update(player, map, kDt);
+    CHECK(charger.isWindingUp());
+    charger.takeHit(1, {1, 0});
+    CHECK(charger.isHurt() && charger.health() == charger.maxHealth() - 1);
+    while (charger.isHurt()) charger.update(player, map, kDt);
+    CHECK(!charger.isDashing());
+
+    for (int i = 0; i < 100 && !charger.isDashing(); ++i) charger.update(player, map, kDt);
+    CHECK(charger.isDashing());
+    charger.takeHit(1, {1, 0});
+    CHECK(charger.isDashing() && charger.health() == charger.maxHealth() - 1);
+}
+
+// Another slime stands exactly in the way: it is pushed along, and the dash goes as far,
+// whichever of the two comes first in the list of enemies.
+void testNobodyHoldsUpDash() {
+    for (const std::string row : {"#.@.s.c..........#\n", "#..........c.s.@.#\n"}) {
+        World world(parse("##################\n#................#\n" + row +
+                          "#................#\n##################\n"));
+        const std::size_t index = world.enemies()[0].kind() == EnemyKind::Charger ? 0 : 1;
+        const Enemy& charger = world.enemies()[index];
+        for (int i = 0; i < 300 && !charger.isDashing(); ++i) world.update(kStep, {});
+        CHECK(charger.isDashing());
+        const Vec2 start = charger.center();
+        for (int i = 0; i < 24; ++i) world.update(kStep, {});
+        const Vec2 moved = charger.center() - start;
+        CHECK(near(moved.x, charger.aim().x * Enemy::kDashSpeed * 0.4f, 0.5f));
+        CHECK(near(moved.y, charger.aim().y * Enemy::kDashSpeed * 0.4f, 0.5f));
+    }
+}
+
+// Taps attack without ever moving, in the middle of a corridor two tiles wide.
+void testTappingInCorridorLosesToCharger() {
+    World world(parse("####################\n#..................#\n#.......@.c........#\n"
+                      "####################\n"));
+    for (int i = 0; i < 5; ++i) world.update(kStep, {.move = {0, -1}});  // to the middle
+    world.update(kStep, {.move = {1, 0}});                               // facing it
+    for (int i = 0; i < 3600 && !world.player().isDead(); ++i) world.update(kStep, {.attack = true});
+    CHECK(world.player().isDead());
+}
+
+// The arrows of a charger and the swelling shot of a spitter are drawn from it.
+void testWarningProgress() {
+    const TileMap map = parse(kLongHall);
+    const Rect player = squareAt({232, 80}, Player::kSize);
+    for (const EnemyKind kind : {EnemyKind::SwordSlime, EnemyKind::Charger, EnemyKind::Spitter}) {
+        Enemy enemy({200, 80}, kind);
+        enemy.update(player, map, kDt);
+        CHECK(enemy.isWindingUp() && near(enemy.windUpProgress(), 0));
+        float last = 0.0f;
+        while (enemy.isWindingUp()) {
+            CHECK(enemy.windUpProgress() >= last);
+            last = enemy.windUpProgress();
+            enemy.update(player, map, kDt);
+        }
+        CHECK(last > 0.95f);
+    }
+}
+
+void testRestIsTheOpening() {
+    for (const EnemyKind kind : {EnemyKind::SwordSlime, EnemyKind::Charger, EnemyKind::Spitter}) {
+        const TileMap map = parse(kLongHall);
+        const Rect player = squareAt({200, 80}, Player::kSize);
+        Enemy enemy({232, 80}, kind);
+        for (int i = 0; i < 200 && !isInState(enemy, "recover"); ++i) enemy.update(player, map, kDt);
+        CHECK(isInState(enemy, "recover"));
+        enemy.takeHit(1, {1, 0});
+        CHECK(enemy.isHurt() && enemy.health() == enemy.maxHealth() - 1);
+    }
+}
+
+// ---- Spitter and its shots ----
+
+const char* const kSpitterHall = "################\n#..............#\n#..@....p......#\n#..............#\n"
+                                 "################\n";
+
+// Runs until there is a shot in the air. False if there never is.
+bool waitForShot(World& world) {
+    for (int i = 0; i < 600 && world.shots().empty(); ++i) world.update(kStep, {});
+    return !world.shots().empty();
+}
+
+void testSpitterAttackCycle() {
+    World world(parse(kSpitterHall));
+    const Enemy& spitter = world.enemies()[0];
+    std::vector<std::string> names{spitter.stateName()};
+    int warning = 0;
+    std::size_t mostShots = 0;
+    for (int i = 0; i < 300 && names.size() < 6; ++i) {
+        world.update(kStep, {});
+        if (spitter.isWindingUp()) ++warning;
+        mostShots = std::max(mostShots, world.shots().size());
+        if (spitter.stateName() != names.back()) names.push_back(spitter.stateName());
+        if (isInState(spitter, "spit")) {  // for one step, and the shot is there at once
+            CHECK(world.shots().size() == 1);
+            const Shot& shot = world.shots()[0];
+            CHECK(near(shot.center().x, spitter.center().x - Enemy::kMouthOffset));
+            CHECK(near(length(shot.velocity()), Shot::kSpeed) && shot.velocity().x < 0);
+        }
+    }
+    const std::vector<std::string> expected{"idle",    "wind-up", "spit",
+                                            "recover", "chase",   "wind-up"};
+    CHECK(names == expected);
+    CHECK(warning >= 36 && warning <= 38);  // 0.6 s, and the first step of the next one
+    CHECK(mostShots == 1);
+}
+
+void testShotHurtsAndIsSpent() {
+    const Upgrades stronger = Upgrades{}.with(Upgrade::Damage);
+    World world(parse(kSpitterHall), stronger);
+    CHECK(waitForShot(world));
+    const float x = world.player().center().x;
+    const float before = world.shots()[0].center().x;
+    waitFor(world, 0.5);
+    CHECK(near(before - world.shots()[0].center().x, Shot::kSpeed * 0.5f, 0.1f));
+    CHECK(world.player().health() == stronger.player().maxHealth);
+
+    for (int i = 0; i < 120 && !world.player().isHurt(); ++i) world.update(kStep, {});
+    CHECK(world.player().health() == stronger.player().maxHealth - stronger.enemy().damage);
+    CHECK(world.shots().empty());
+    waitFor(world, 0.2);
+    CHECK(world.player().center().x < x - 5);  // pushed the way the shot was flying
+}
+
+void testShotsFlyOverWaterButNotThroughWalls() {
+    // The same place with a pool or a wall between them. Nobody can walk around it.
+    World water(parse("########\n#@.~.p.#\n########\n"));
+    CHECK(waitForShot(water));
+    for (int i = 0; i < 120 && !water.player().isHurt(); ++i) water.update(kStep, {});
+    CHECK(water.player().isHurt());
+
+    World wall(parse("########\n#@.#.p.#\n########\n"));
+    waitFor(wall, 5);
+    CHECK(wall.shots().empty() && !wall.enemies()[0].isWindingUp());
+}
+
+void testWallStopsShot() {
+    World world(parse("############\n#..........#\n#....#@...p#\n#..........#\n############\n"));
+    CHECK(waitForShot(world));
+    // Around the block and behind it, where the shot would arrive if it flew on.
+    const Player& player = world.player();
+    while (player.center().y > 50) world.update(kStep, {.move = {0, -1}});
+    while (player.center().x > 140) world.update(kStep, {.move = {-1, 0}});
+    while (player.center().y < 75) world.update(kStep, {.move = {0, 1}});
+    CHECK(world.shots().size() == 1);
+    int steps = 0;
+    float x = 0;
+    for (; !world.shots().empty() && steps < 300; ++steps) {
+        x = world.shots()[0].center().x;
+        world.update(kStep, {});
+    }
+    CHECK(near(x, 192, 2.5f));  // the side of the block
+    CHECK(player.health() == kPlayerBase.maxHealth);
+}
+
+// Runs the attack against a player who starts to walk a while after the warning.
+bool shotHits(const TileMap& map, Vec2 spitterAt, Vec2 playerAt, Vec2 direction, float reaction) {
+    Enemy spitter(spitterAt, EnemyKind::Spitter);
+    Player player(playerAt);
+    std::vector<Shot> shots;
+    spitter.update(player.hitbox(), map, kDt);
+    CHECK(spitter.isWindingUp());
+    for (float time = 0.0f; shots.empty() || !shots[0].isInWall(map); time += kDt) {
+        player.update({.move = time < reaction ? Vec2{} : direction}, map, kDt);
+        for (Shot& shot : shots) shot.update(kDt);
+        if (!shots.empty() && shots[0].touches(player.center(), Player::kSize)) return true;
+        if (!shots.empty()) continue;
+        spitter.update(player.hitbox(), map, kDt);
+        if (spitter.isSpitting()) {
+            shots.emplace_back(spitter.center() + spitter.aim() * Enemy::kMouthOffset, spitter.aim(), 1);
+        }
+    }
+    return false;
+}
+
+void testEveryShotCanBeDodged() {
+    // From next to the spitter to as far as it shoots, in a corridor two tiles wide.
+    const TileMap map = parse("############\n#@.........#\n#..........#\n############\n");
+    for (float spitterY = 42; spitterY <= 86; spitterY += 5.5f) {
+        for (float playerY = 43; playerY <= 85; playerY += 5.25f) {
+            for (const float distance : {22.0f, 50.0f, 100.0f, 150.0f}) {
+                const Vec2 player{150, playerY};
+                const Vec2 spitter{150 + distance, spitterY};
+                CHECK(shotHits(map, spitter, player, {}, 0.0f));  // standing still never does
+                bool avoided = false;
+                for (const Vec2 direction : kDirections) {
+                    avoided = avoided || !shotHits(map, spitter, player, direction, 0.35f);
+                }
+                CHECK(avoided);
+            }
+        }
+    }
+}
+
+void testShotIsRound() {
+    const Shot shot({100, 100}, {1, 0}, 1);
+    CHECK(shot.touches({115.9f, 100}, Player::kSize));  // 5 + 11 px apart
+    CHECK(!shot.touches({116.1f, 100}, Player::kSize));
+    CHECK(shot.touches({111, 111}, Player::kSize));
+    CHECK(!shot.touches({112, 112}, Player::kSize));  // as squares they would overlap
+}
+
+void testShotIsBlendedForDrawing() {
+    Shot shot({100, 100}, {1, 0}, 1);
+    for (int i = 0; i < 10; ++i) shot.update(kDt);
+    CHECK(near(shot.renderCenter(1).x, shot.center().x));
+    CHECK(near(shot.renderCenter(0).x, shot.center().x - Shot::kSpeed * kDt));
+}
+
+// Two shots at once: each flies on its own, whatever happens to the other.
+void testTwoShotsInTheAir() {
+    const char* const kText = "###########\n#.........#\n#p.@...p..#\n#.........#\n###########\n";
+    World hit(parse(kText));
+    CHECK(waitForShot(hit));
+    CHECK(hit.shots().size() == 2);
+    const float x0 = hit.shots()[0].center().x;
+    const float x1 = hit.shots()[1].center().x;
+    hit.update(kStep, {});
+    CHECK(!near(hit.shots()[0].center().x, x0) && !near(hit.shots()[1].center().x, x1));
+    while (!hit.player().isHurt()) hit.update(kStep, {});
+    CHECK(hit.shots().size() == 1);  // the near one is spent, the far one is still coming
+
+    World missed(parse(kText));
+    CHECK(waitForShot(missed));
+    while (missed.shots().size() == 2) missed.update(kStep, {.move = {0, -1}});
+    CHECK(missed.shots().size() == 1);  // one has met its wall, the other has not
+}
+
+void testSpitterKeepsItsDistance() {
+    const TileMap map = parse("@.............................\n");
+    const Rect player = squareAt({400, 16}, Player::kSize);
+    const auto restAt = [&](float distance) {  // where it is after its shot and its rest
+        Enemy spitter({400 + distance, 16}, EnemyKind::Spitter);
+        for (int i = 0; i < 100 && !isInState(spitter, "recover"); ++i) spitter.update(player, map, kDt);
+        CHECK(near(spitter.center().x, 400 + distance));
+        while (isInState(spitter, "recover")) spitter.update(player, map, kDt);
+        return spitter.center().x - 400;
+    };
+    CHECK(near(restAt(12), 12 + Enemy::kSpeed * Enemy::kSpit.rest, 1.3f));  // backs away
+    CHECK(near(restAt(40), Enemy::kKeepAway, 1.3f));                        // until it is far enough
+    CHECK(near(restAt(Enemy::kKeepAway + 5), Enemy::kKeepAway + 5));
+
+    // Against a wall it stays where it is.
+    const TileMap room = parse(kBoxRoom);
+    Enemy cornered({118, 118}, EnemyKind::Spitter);
+    for (int i = 0; i < 100; ++i) cornered.update(squareAt({60, 60}, Player::kSize), room, kDt);
+    CHECK(near(cornered.center().x, 118) && near(cornered.center().y, 118));
+
+    Enemy tooFar({400 + Enemy::kSpit.range + 10, 16}, EnemyKind::Spitter);
+    for (int i = 0; i < 20 && !tooFar.isWindingUp(); ++i) tooFar.update(player, map, kDt);
+    CHECK(tooFar.isWindingUp());  // came closer
+    CHECK(near(tooFar.center().x, 400 + Enemy::kSpit.range, 1.3f));
+}
+
+// Regression: it used to back away before it shot. A player close to a corner made it step
+// out of sight and back again for ever, and it never shot.
+void testSpitterDoesNotDitherAtCorner() {
+    const TileMap map = parse(kWallBetween);
+    const Rect player = squareAt(map.playerSpawn(), Player::kSize);
+    Enemy spitter(map.enemySpawns()[0].center, EnemyKind::Spitter);
+    spitter.takeHit(1, {0, -1});  // now it knows where the player is
+    int shots = 0;
+    int turns = 0;
+    Vec2 before;
+    for (int i = 0; i < 600; ++i) {
+        const Vec2 from = spitter.center();
+        spitter.update(player, map, kDt);
+        const Vec2 move = spitter.center() - from;
+        if (move.x * before.x + move.y * before.y < 0) ++turns;
+        before = move;
+        if (spitter.isSpitting()) ++shots;
+    }
+    CHECK(shots >= 3);
+    CHECK(turns <= shots);
+}
+
+void testSpitterLooksForPlayerBehindWall() {
+    // Near enough to shoot, but it cannot see the player: it comes around the wall first.
+    const TileMap map = parse(kWallBetween);
+    const Rect player = squareAt(map.playerSpawn(), Player::kSize);
+    Enemy spitter(map.enemySpawns()[0].center, EnemyKind::Spitter);
+    spitter.takeHit(1, {-1, 0});  // now it knows where the player is
+    while (spitter.isHurt()) spitter.update(player, map, kDt);
+    CHECK(length(spitter.center() - centerOf(player)) < Enemy::kSpit.range);
+    spitter.update(player, map, kDt);
+    CHECK(isInState(spitter, "chase") && !spitter.path().empty());
+    for (int i = 0; i < 300 && !spitter.isWindingUp(); ++i) spitter.update(player, map, kDt);
+    CHECK(spitter.isWindingUp() && canSee(map, spitter.center(), centerOf(player)));
+}
+
+void testHitCancelsShot() {
+    // Hit on every step of the warning, also the very last one before the shot.
+    for (int delay = 0; delay < 36; ++delay) {
+        const TileMap map = parse(kSpitterHall);
+        const Rect player = squareAt(map.playerSpawn(), Player::kSize);
+        Enemy spitter(map.enemySpawns()[0].center, EnemyKind::Spitter);
+        spitter.update(player, map, kDt);
+        for (int i = 0; i < delay; ++i) spitter.update(player, map, kDt);
+        CHECK(spitter.isWindingUp());
+        spitter.takeHit(1, {1, 0});
+        CHECK(spitter.isHurt() && spitter.health() == spitter.maxHealth() - 1);
+        while (spitter.isHurt()) {
+            CHECK(!spitter.isSpitting());
+            spitter.update(player, map, kDt);
+        }
+        CHECK(!spitter.isSpitting());
+    }
+}
+
+// The player leaves during the warning. Only where they are at the end of it matters.
+void testSpitterHoldsShotWithoutSight() {
+    const TileMap map = parse(kWallBetween);
+    const Rect inSight = squareAt({190, 48}, Player::kSize);
+    const Rect behindWall = squareAt({240, 112}, Player::kSize);
+    const auto stateAfterWarning = [&](EnemyKind kind, bool comesBack) -> std::string {
+        Enemy enemy({80, 48}, kind);
+        enemy.update(inSight, map, kDt);
+        for (int i = 0; i < 20; ++i) enemy.update(behindWall, map, kDt);
+        CHECK(enemy.isWindingUp());
+        while (enemy.isWindingUp()) enemy.update(comesBack ? inSight : behindWall, map, kDt);
+        return enemy.stateName();
+    };
+    CHECK(stateAfterWarning(EnemyKind::Spitter, false) == "chase");
+    CHECK(stateAfterWarning(EnemyKind::Spitter, true) == "spit");
+    CHECK(stateAfterWarning(EnemyKind::Charger, false) == "dash");  // a charger does not care
+
+    // Near enough to hear the player behind the wall, but hearing is not seeing.
+    Enemy close({112, 112}, EnemyKind::Spitter);
+    close.update(squareAt({80, 48}, Player::kSize), map, kDt);
+    while (close.isWindingUp()) close.update(squareAt({176, 112}, Player::kSize), map, kDt);
+    CHECK(isInState(close, "chase"));
+}
+
+// A slow frame runs several steps, also after the kill that ends the level.
+void testNoShotHitsAfterTheLastKill() {
+    Upgrades strong;
+    for (int i = 0; i < 6; ++i) strong = strong.with(Upgrade::Damage);
+    CHECK(hitsToKill(strong) == 1);
+    for (const bool last : {true, false}) {
+        World world(parse(last ? "########\n#@.p...#\n########\n" : "########\n#@.p..s#\n########\n"),
+                    strong);
+        const Enemy& spitter = world.enemies()[0];
+        while (spitter.center().x - world.player().center().x > 52) {
+            world.update(kStep, {.move = {1, 0}});
+        }
+        CHECK(waitForShot(world));
+        world.update(0.25, {.attack = true});
+        CHECK(world.isCleared() == last);
+        CHECK((world.player().health() == strong.player().maxHealth) == last);
+    }
+}
+
+// A player who only ever walks straight at it. It ends up against a wall.
+void testSpitterCanAlwaysBeCaught() {
+    World world(parse("##############\n#............#\n#..~~....#...#\n#..~~........#\n"
+                      "#.....@....p.#\n#............#\n#..#.....~...#\n#............#\n##############\n"));
+    int steps = 0;
+    for (; !world.enemies().empty() && !world.player().isDead() && steps < 1200; ++steps) {
+        const Vec2 way = world.enemies()[0].center() - world.player().center();
+        const bool inReach = length(way) < 40;
+        world.update(kStep, {.move = way * (1.0f / length(way)), .attack = inReach});
+    }
+    CHECK(world.isCleared());
+    CHECK(steps < 600);  // within ten seconds
 }
 
 // ---- Groups of slimes ----
@@ -557,6 +1144,21 @@ void testSlimesDoNotBlockEachOther() {
     // They meet above the player's corridor, each coming around its own pool.
     CHECK(playerGetsHurt("###########\n#.........#\n#...~.~...#\n#.s.~@~.s.#\n#...~.~...#\n"
                          "###########\n", 0.0f));
+}
+
+void testEveryKindTouchesAndIsPushedApart() {
+    for (const std::string kind : {"s", "S", "c", "p"}) {
+        World touch(parse("######\n#@" + kind + "..#\n######\n"));
+        touch.update(kStep, {.move = {1, 0}});
+        for (int i = 0; i < 30 && !touch.player().isHurt(); ++i) touch.update(kStep, {.move = {1, 0}});
+        CHECK(touch.player().isHurt());
+
+        // Two of a kind walk after a player who leaves, and both want the same place.
+        const std::string row = "#....@..." + kind + kind + "....#\n";
+        World pair(parse("################\n" + row + "################\n"));
+        for (int i = 0; i < 480 && !pair.player().isDead(); ++i) pair.update(kStep, {.move = {-1, 0}});
+        CHECK(length(pair.enemies()[0].center() - pair.enemies()[1].center()) > Enemy::kSize * 0.75f);
+    }
 }
 
 // ---- Finding the way ----
@@ -667,21 +1269,15 @@ void testFindPathWithoutRoute() {
     CHECK(findPath(map, {16, 16}, {-16, 16}).empty());  // ends outside the map
 }
 
-// Walks until the slime is within a sword's reach of a player who stands still.
+// Walks until the slime attacks a player who stands still, or is within a sword's reach.
 bool reaches(Enemy& slime, Rect player, const TileMap& map, float seconds) {
     for (float time = 0.0f; time < seconds; time += kDt) {
-        if (length(slime.center() - centerOf(player)) <= Enemy::kAttackRange) return true;
+        if (length(slime.center() - centerOf(player)) <= Enemy::kSwing.range) return true;
+        if (slime.isWindingUp()) return true;
         slime.update(player, map, kDt);
     }
     return false;
 }
-
-const char* const kWallBetween =
-    "#########\n"
-    "#.......#\n"
-    "#...#...#\n"
-    "#.s.#.@.#\n"
-    "#########\n";
 
 void testSlimeNoticesOnlyWhatItSees() {
     const TileMap wall = parse(kWallBetween);
@@ -1024,6 +1620,23 @@ void testUpgradesReachTheFight() {
     CHECK(world.player().health() == stronger.player().maxHealth - stronger.enemy().damage);
 }
 
+// All kinds share one set of numbers, so no pick can be free against one of them.
+void testUpgradesReachEveryKind() {
+    const Upgrades stronger = Upgrades{}.with(Upgrade::Health).with(Upgrade::Damage);
+    World world(parse("#########\n#@......#\n#.......#\n#.......#\n#.......#\n#.s.S.c.#\n#......p#\n"
+                      "#########\n"), stronger);
+    CHECK(world.enemies().size() == 4);
+    for (Enemy enemy : world.enemies()) {
+        CHECK(enemy.damage() == stronger.enemy().damage);
+        int hits = 0;
+        for (; !enemy.isDead(); ++hits) {
+            enemy.takeHit(stronger.player().damage, {0, 1});
+            while (enemy.isHurt()) enemy.update({}, world.map(), kDt);
+        }
+        CHECK(hits == hitsToKill(stronger));
+    }
+}
+
 void testHealthNeverGoesNegative() {
     Player player({0, 0});
     player.takeHit(100, {});
@@ -1147,6 +1760,109 @@ void testCampaignRejectsBadLevels() {
     CHECK(campaignError({parse("@s\n"), parse("@.\n")}) == "level 2 has no enemies");
 }
 
+// ---- Countdown ----
+
+void testCountdown() {
+    World world(parse(std::string("time 2\n") + kBoxRoom));
+    CHECK(near(world.timeLeft(), 2));
+    waitFor(world, 0.5);
+    CHECK(near(world.timeLeft(), 1.5f, 0.001f));
+    world.update(kStep / 4, {});  // too short a frame to run a step
+    CHECK(near(world.timeLeft(), 1.5f, 0.001f));
+
+    waitFor(world, 1.5 - kStep);
+    CHECK(!world.isTimeUp());  // one step to go
+    world.update(kStep, {});
+    CHECK(world.isTimeUp() && near(world.timeLeft(), 0));
+
+    World noLimit(parse(kBoxRoom));
+    waitFor(noLimit, 5);
+    CHECK(!noLimit.isTimeUp() && near(noLimit.timeLeft(), 0));
+}
+
+void testTimeUpFreezesTheWorld() {
+    World world(parse("time 1\n############\n#@.........#\n############\n"));
+    const PlayerInput right{.move = {1, 0}};
+    for (int i = 0; i < 59; ++i) world.update(kStep, right);
+    const float before = world.player().center().x;
+    world.update(kStep * 10, right);  // a slow frame, but the time ends on its first step
+    CHECK(world.isTimeUp());
+    CHECK(near(world.player().center().x, before + Player::kMaxSpeed * kDt));
+
+    const float alpha = world.alpha();
+    world.update(kStep / 3, right);
+    CHECK(near(world.alpha(), alpha));
+    for (int i = 0; i < 60; ++i) world.update(kStep, right);
+    CHECK(near(world.player().center().x, before + Player::kMaxSpeed * kDt));
+}
+
+// The slime is too far away to notice anybody. So waiting before the fight only moves
+// the whole fight to later, and it can be made to end on any step.
+const std::string kFarSlime = "###########\n#@.......s#\n###########\n";
+
+// Waits, then walks at the slime, with or without swinging, until the level is over.
+// Returns how many steps that took.
+int playAfterWaiting(Campaign& campaign, int wait, bool swings) {
+    for (int i = 0; i < wait; ++i) campaign.update(kStep, {});
+    int steps = 0;
+    for (; steps < 3600 && campaign.phase() == Campaign::Phase::Playing; ++steps) {
+        const World& world = campaign.world();
+        const bool right = world.enemies()[0].center().x > world.player().center().x;
+        campaign.update(kStep, {.move = {right ? 1.0f : -1.0f, 0}, .attack = swings && steps % 22 == 1});
+    }
+    return wait + steps;
+}
+
+void testKillOnTheLastStepCounts() {
+    for (const bool swings : {true, false}) {
+        const Campaign::Phase ending = swings ? Campaign::Phase::Won : Campaign::Phase::Dead;
+        Campaign noLimit({parse(kFarSlime)});
+        const int fightSteps = playAfterWaiting(noLimit, 0, swings);
+        CHECK(noLimit.phase() == ending);
+
+        constexpr int kLimitSteps = 20 * 60;
+        Campaign inTime({parse("time 20\n" + kFarSlime)});
+        CHECK(playAfterWaiting(inTime, kLimitSteps - fightSteps, swings) == kLimitSteps);
+        CHECK(inTime.world().isTimeUp());  // both at once
+        CHECK(inTime.phase() == ending);
+
+        Campaign tooLate({parse("time 20\n" + kFarSlime)});
+        CHECK(playAfterWaiting(tooLate, kLimitSteps - fightSteps + 1, swings) == kLimitSteps);
+        CHECK(tooLate.phase() == Campaign::Phase::TimeUp);
+    }
+}
+
+void testClockStopsWhenTheLevelIsOver() {
+    for (const bool swings : {true, false}) {
+        Campaign campaign({parse("time 60\n" + kFarSlime)});
+        playAfterWaiting(campaign, 0, swings);
+        const float left = campaign.world().timeLeft();
+        CHECK(left > 0);
+        for (int i = 0; i < 60; ++i) campaign.update(kStep, {});
+        CHECK(near(campaign.world().timeLeft(), left, 0.0001f));
+    }
+}
+
+void testRetryAfterTimeUp() {
+    Campaign campaign({parse("#######\n#@s...#\n#######\n"),
+                       parse(std::string("time 2\n") + kSlimeNextDoor)});
+    fight(campaign);
+    campaign.choose(Upgrade::Damage);
+    standStill(campaign);
+    CHECK(campaign.phase() == Campaign::Phase::TimeUp);
+    CHECK(campaign.world().player().health() < campaign.world().player().maxHealth());
+
+    campaign.choose(Upgrade::Health);  // these belong to other screens
+    campaign.newGame();
+    CHECK(campaign.phase() == Campaign::Phase::TimeUp);
+
+    campaign.retryLevel();
+    CHECK(campaign.phase() == Campaign::Phase::Playing && campaign.levelNumber() == 2);
+    CHECK(near(campaign.world().timeLeft(), 2));
+    CHECK(campaign.world().player().health() == campaign.world().player().maxHealth());
+    CHECK(campaign.world().player().damage() == kPlayerBase.damage + 1);
+}
+
 // ---- The real maps ----
 
 // Every tile the player can walk to, as a grid of flags.
@@ -1169,25 +1885,34 @@ std::vector<bool> reachable(const TileMap& map) {
     return seen;
 }
 
+int countOf(const TileMap& map, EnemyKind kind) {
+    return static_cast<int>(std::count_if(map.enemySpawns().begin(), map.enemySpawns().end(),
+                                          [&](const EnemySpawn& spawn) { return spawn.kind == kind; }));
+}
+
 void testRealLevels() {
     std::size_t enemiesBefore = 0;
-    int swordsBefore = 0;
+    int level = 0;
     for (const char* name : {"level1.txt", "level2.txt", "level3.txt"}) {
+        ++level;
         const TileMap map = TileMap::fromFile(std::string("assets/maps/") + name);
+        // Or a player could wait for ever. Below a minute it is surely a typing mistake.
+        CHECK(map.timeLimit() >= 60);
         const std::vector<bool> canReach = reachable(map);
-        int swords = 0;
         for (const EnemySpawn& spawn : map.enemySpawns()) {
             const int col = static_cast<int>(spawn.center.x) / TileMap::kTileSize;
             const int row = static_cast<int>(spawn.center.y) / TileMap::kTileSize;
             CHECK(canReach[static_cast<std::size_t>(row * map.width() + col)]);
             // Nobody attacks before you have moved.
             CHECK(length(spawn.center - map.playerSpawn()) > Enemy::kSightRange);
-            if (spawn.kind == EnemyKind::SwordSlime) ++swords;
         }
-        CHECK(map.enemySpawns().size() > enemiesBefore);  // each level is harder
-        CHECK(swords > swordsBefore);
+        CHECK(map.enemySpawns().size() > enemiesBefore);  // each level has more
         enemiesBefore = map.enemySpawns().size();
-        swordsBefore = swords;
+
+        // New kinds arrive one level at a time.
+        CHECK(countOf(map, EnemyKind::SwordSlime) > 0);
+        CHECK((countOf(map, EnemyKind::Charger) > 0) == (level >= 2));
+        CHECK((countOf(map, EnemyKind::Spitter) > 0) == (level >= 3));
 
         // Swords reach past two solid tiles that only touch at a corner.
         for (int row = 0; row + 1 < map.height(); ++row) {
@@ -1197,10 +1922,24 @@ void testRealLevels() {
                 CHECK(!(a == d && b == c && a != b));
             }
         }
+
+        // Nothing is one tile wide, so there is always room to step aside from a dash:
+        // every floor tile is part of a square of two by two.
+        const auto isRoomy = [&](int col, int row) {
+            return !map.isSolid(col, row) && !map.isSolid(col + 1, row) &&
+                   !map.isSolid(col, row + 1) && !map.isSolid(col + 1, row + 1);
+        };
+        for (int row = 0; row < map.height(); ++row) {
+            for (int col = 0; col < map.width(); ++col) {
+                CHECK(map.isSolid(col, row) || isRoomy(col, row) || isRoomy(col - 1, row) ||
+                      isRoomy(col, row - 1) || isRoomy(col - 1, row - 1));
+            }
+        }
     }
 }
 
-// The player stands at the spawn and every slime of the level has to get there.
+// The player stands at the spawn and every slime of the level has to get close enough to
+// attack, or within a sword's reach for a plain slime.
 void testEverySlimeFindsTheSpawn() {
     for (const char* name : {"level1.txt", "level2.txt", "level3.txt"}) {
         const TileMap map = TileMap::fromFile(std::string("assets/maps/") + name);
@@ -1214,7 +1953,8 @@ void testEverySlimeFindsTheSpawn() {
                 CHECK(!isInState(slime, "idle"));
                 if (reaches(slime, player, map, Enemy::kMemoryTime)) break;
             }
-            CHECK(length(slime.center() - map.playerSpawn()) <= Enemy::kAttackRange);
+            CHECK(slime.isWindingUp() ||
+                  length(slime.center() - map.playerSpawn()) <= Enemy::kSwing.range);
         }
     }
 }
@@ -1244,6 +1984,7 @@ int main() {
     testMapLoading();
     testMapErrors();
     testEnemySpawns();
+    testMapTimeLimit();
     testOverlaps();
     testStopsFlushInEveryDirection();
     testFreeMoveIsExact();
@@ -1266,16 +2007,46 @@ int main() {
     testPlayerHitIsBrieflyUnhittable();
     testSlimeTouchHurtsAndPushesAway();
     testStunnedSlimeCannotHurt();
+    testYourHitCountsFirst();
     testDeathFreezesTheWorld();
     testSwordSlimeAttackCycle();
     testSteppingBackDodgesSwing();
     testSwordSlimeAimIsFixedDuringAttack();
     testHittingCancelsAttack();
+    testHitDuringSwing();
     testPlainSlimeNeverSwings();
     testSwordSlimeDoesNotAttackThroughWall();
+    testChargerAttackCycle();
+    testChargerNeedsClearRun();
+    testSteppingAsideAvoidsDash();
+    testSteppingAsideInCorridor();
+    testDashHurtsOnceAndGoesThrough();
+    testDashGetsPastCorner();
+    testWallsAndWaterStopDash();
+    testHitCancelsDashOnlyDuringWarning();
+    testNobodyHoldsUpDash();
+    testTappingInCorridorLosesToCharger();
+    testWarningProgress();
+    testRestIsTheOpening();
+    testSpitterAttackCycle();
+    testShotHurtsAndIsSpent();
+    testShotsFlyOverWaterButNotThroughWalls();
+    testWallStopsShot();
+    testEveryShotCanBeDodged();
+    testShotIsRound();
+    testShotIsBlendedForDrawing();
+    testTwoShotsInTheAir();
+    testSpitterKeepsItsDistance();
+    testSpitterDoesNotDitherAtCorner();
+    testSpitterLooksForPlayerBehindWall();
+    testHitCancelsShot();
+    testSpitterHoldsShotWithoutSight();
+    testNoShotHitsAfterTheLastKill();
+    testSpitterCanAlwaysBeCaught();
     testSlimesDoNotStack();
     testPushingApartRespectsWalls();
     testSlimesDoNotBlockEachOther();
+    testEveryKindTouchesAndIsPushedApart();
     testTilePositions();
     testCanWalkStraight();
     testCanSee();
@@ -1301,12 +2072,18 @@ int main() {
     testUpgradesStrengthenBothSides();
     testEveryPickCutsBothWays();
     testUpgradesReachTheFight();
+    testUpgradesReachEveryKind();
     testHealthNeverGoesNegative();
     testCampaignFromStartToWin();
     testRetryKeepsLevelAndUpgrades();
     testButtonsOnlyWorkOnTheirScreen();
     testClearedLevelIsFrozen();
     testCampaignRejectsBadLevels();
+    testCountdown();
+    testTimeUpFreezesTheWorld();
+    testKillOnTheLastStepCounts();
+    testClockStopsWhenTheLevelIsOver();
+    testRetryAfterTimeUp();
     testRealLevels();
     testEverySlimeFindsTheSpawn();
     testFixedTimestep();
