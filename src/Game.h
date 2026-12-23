@@ -6,25 +6,29 @@
 
 #include <vector>
 
-// Connects the campaign to raylib: keyboard in, pixels out.
+// Connects the campaign to raylib: keyboard and mouse in, pixels out.
 // The window must exist before draw() is called.
 class Game {
 public:
     explicit Game(std::vector<TileMap> levels);
 
-    void handleKeys();  // once per frame
+    void handleKeys();  // and clicks, once per frame
     void update(double frameSeconds, const PlayerInput& input) {
         campaign_.update(frameSeconds, input);
     }
     void draw() const;
 
     static PlayerInput readKeyboard();
+    void start() { campaign_.start(); }  // leaves the menu, like choosing "Start"
+    bool wantsToQuit() const { return quit_; }
     void setDebug(bool on) { debug_ = on; }
     bool isPlayerDead() const { return campaign_.phase() == Campaign::Phase::Dead; }
 
 private:
     const World& world() const { return campaign_.world(); }
+    bool inMenu() const { return campaign_.phase() == Campaign::Phase::Menu; }
 
+    bool choseTopOption();
     Camera2D camera() const;
     void drawMap() const;
     void drawDashWarnings() const;
@@ -36,6 +40,8 @@ private:
     void drawHearts() const;
     void drawLevelStatus() const;
     void drawCountdown() const;
+    void drawMenuScreen() const;
+    void drawPauseScreen() const;
     void drawDeathScreen() const;
     void drawTimeUpScreen() const;
     void drawUpgradeScreen() const;
@@ -44,4 +50,6 @@ private:
 
     Campaign campaign_;
     bool debug_ = false;
+    int marked_ = 0;  // option of the menu or the pause screen: 0 top, 1 bottom, -1 none yet
+    bool quit_ = false;
 };

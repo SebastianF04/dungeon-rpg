@@ -23,6 +23,8 @@ Campaign::Campaign(std::vector<TileMap> levels)
     : levels_(checked(std::move(levels))), world_(levels_.front()) {}
 
 Campaign::Phase Campaign::phase() const {
+    if (inMenu_) return Phase::Menu;
+    if (paused_) return Phase::Paused;
     // The clock comes last: a kill on the very step it runs out still counts.
     if (world_.player().isDead()) return Phase::Dead;
     if (world_.isCleared()) return level_ + 1 < levels_.size() ? Phase::ChoosingUpgrade : Phase::Won;
@@ -31,6 +33,19 @@ Campaign::Phase Campaign::phase() const {
 
 void Campaign::update(double frameSeconds, const PlayerInput& input) {
     if (phase() == Phase::Playing) world_.update(frameSeconds, input);
+}
+
+void Campaign::togglePause() {
+    if (!inMenu_) paused_ = !paused_;
+}
+
+void Campaign::start() { inMenu_ = false; }
+
+void Campaign::backToMenu() {
+    if (phase() != Phase::Paused) return;
+    paused_ = false;
+    inMenu_ = true;
+    startOver();
 }
 
 void Campaign::choose(Upgrade pick) {
@@ -44,12 +59,15 @@ void Campaign::retryLevel() {
 }
 
 void Campaign::newGame() {
-    if (phase() != Phase::Won) return;
-    upgrades_ = {};
-    startLevel(0);
+    if (phase() == Phase::Won) startOver();
 }
 
 void Campaign::startLevel(std::size_t level) {
     level_ = level;
     world_ = World(levels_[level_], upgrades_);
+}
+
+void Campaign::startOver() {
+    upgrades_ = {};
+    startLevel(0);
 }

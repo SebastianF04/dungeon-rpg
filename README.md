@@ -32,7 +32,8 @@ make test    # logic tests with address and undefined-behaviour sanitizers
 | 1 or 2 | Pick more health or more damage between levels |
 | R or Enter | Retry the level after dying or running out of time (you keep your upgrades), or start again after winning |
 | Tab | Show or hide the debug overlay, with every slime's state and route, and its aim while it warns |
-| Esc | Quit |
+| Esc | Pause, or continue. On the pause screen you can go back to the menu or quit |
+| Up, Down and Enter, or the mouse | Choose in the menu and on the pause screen |
 
 
 ## How it fits together
@@ -40,8 +41,8 @@ make test    # logic tests with address and undefined-behaviour sanitizers
 | File | Job |
 |---|---|
 | `src/main.cpp` | Opens the window, runs the loop |
-| `src/Game` | Keyboard in, drawing out |
-| `src/Campaign` | The playthrough: level order, upgrade picks, death, time up and winning |
+| `src/Game` | Keyboard and mouse in, drawing out |
+| `src/Campaign` | The playthrough: menu, pause, level order, upgrade picks, death, time up and winning |
 | `src/World` | One level: map, player, enemies, shots and clock, the steps and the fight rules |
 | `src/Stats.h` | Health and damage of both sides, and what each upgrade adds |
 | `src/Player` | Acceleration, facing, sword swing, health |
@@ -81,6 +82,9 @@ make test    # logic tests with address and undefined-behaviour sanitizers
 - **The screen follows from the world.** `Campaign::phase` works out playing, dead, time up,
   choosing or won from the level's state instead of storing it, so the two can't disagree.
   Starting or retrying a level builds a new `World`, so nothing carries over by accident.
+- **The menu and the pause are phases too.** They lie in front of the level, and a level runs
+  only in the phase playing. So a pause stops everything at once, clock included, and
+  afterwards the fight goes on exactly as if there had been no pause. A test compares the two.
 - **Upgrades cut both ways.** Health and damage are in half hearts. More health gives you
   three hearts, but slimes take at least one more hit. More damage kills them faster, but
   each of their hits costs half a heart more. A test checks that no pick is free.

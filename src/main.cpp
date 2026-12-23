@@ -34,6 +34,7 @@ std::vector<TileMap> loadLevels() {
 // the player. Saves smoke-swing.png and smoke-death.png in the working directory
 // and exits. A quick check that the real window works.
 void runSmokeTest(Game& game) {
+    game.start();
     game.setDebug(true);
     for (int frame = 0; frame < 52; ++frame) {
         game.update(FixedTimestep::kStep, PlayerInput{.move = {1.0f, 0.0f}, .attack = frame == 46});
@@ -52,7 +53,7 @@ void runSmokeTest(Game& game) {
 }
 
 void runGame(Game& game) {
-    while (!WindowShouldClose()) {
+    while (!WindowShouldClose() && !game.wantsToQuit()) {
         game.handleKeys();
         game.update(static_cast<double>(GetFrameTime()), Game::readKeyboard());
         drawFrame(game);
@@ -77,6 +78,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "error: could not open a window\n");
             return 1;
         }
+        SetExitKey(KEY_NULL);  // Esc pauses; without this it would close the window
         SetWindowMinSize(760, 480);  // the upgrade screen needs this much
         smokeTest ? runSmokeTest(game) : runGame(game);
         CloseWindow();

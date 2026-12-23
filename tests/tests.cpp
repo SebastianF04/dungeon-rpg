@@ -1646,13 +1646,23 @@ void testHealthNeverGoesNegative() {
     CHECK(enemy.isDead() && enemy.health() == 0);
 }
 
+// Out of the menu, on level 1.
+Campaign started(std::vector<TileMap> levels) {
+    Campaign campaign(std::move(levels));
+    campaign.start();
+    return campaign;
+}
+
+// The slime is too far away to notice anybody.
+const std::string kFarSlime = "###########\n#@.......s#\n###########\n";
+
 // Three one-slime corridors of different lengths, so the levels can be told apart.
 Campaign threeLevels() {
     std::vector<TileMap> levels;
     levels.push_back(parse("#######\n#@s...#\n#######\n"));
     levels.push_back(parse("########\n#@s....#\n########\n"));
     levels.push_back(parse("#########\n#@s.....#\n#########\n"));
-    return Campaign(std::move(levels));
+    return started(std::move(levels));
 }
 
 // Walks at the slime and swings until the level is over one way or the other.
@@ -1746,6 +1756,141 @@ void testClearedLevelIsFrozen() {
     CHECK(near(campaign.world().player().center().x, x) && near(campaign.world().alpha(), alpha));
 }
 
+// ---- Menu and pause ----
+
+void testGameBeginsInMenu() {
+    Campaign campaign({parse("time 10\n" + kFarSlime)});
+    CHECK(campaign.phase() == Campaign::Phase::Menu);
+    const float x = campaign.world().player().center().x;
+
+    for (int i = 0; i < 60; ++i) campaign.update(kStep, {.move = {1, 0}, .attack = true});
+    campaign.togglePause();  // there is nothing to pause yet
+    campaign.backToMenu();
+    campaign.newGame();
+    CHECK(campaign.phase() == Campaign::Phase::Menu);
+    CHECK(near(campaign.world().player().center().x, x) && near(campaign.world().timeLeft(), 10));
+
+    campaign.start();
+    CHECK(campaign.phase() == Campaign::Phase::Playing && campaign.levelNumber() == 1);
+    campaign.update(kStep, {});
+    CHECK(!campaign.world().player().isSwinging());  // no key press carries over
+}
+
+// Two players press the same keys at the same time, but one keeps pausing. If the pause
+// stops everything, and nothing is lost or added, both fights stay exactly the same.
+void testPauseChangesNothing() {
+    // The spitter keeps shots in the air, and the charger dashes.
+    const std::string room = "time 20\n############\n#@.....c..p#\n#..........#\n############\n";
+    Campaign steady = started({parse(room)});
+    Campaign pausing = started({parse(room)});
+    bool sawShot = false;
+    bool sawDash = false;
+    for (int i = 0; i < 1500; ++i) {
+        const PlayerInput input{.move = {i % 90 < 45 ? 1.0f : -1.0f, i % 50 < 25 ? 1.0f : -1.0f},
+                                .attack = i % 40 == 0};
+        steady.update(kStep * 0.7, input);
+        pausing.update(kStep * 0.7, input);
+
+        if (i % 7 == 0) {
+            const Campaign::Phase before = pausing.phase();
+            pausing.togglePause();
+            CHECK(pausing.phase() == Campaign::Phase::Paused);
+            for (int wait = 0; wait < 5; ++wait) pausing.update(0.1, {.move = {0, 1}, .attack = true});
+            pausing.togglePause();
+            CHECK(pausing.phase() == before);
+        }
+
+        const World& a = steady.world();
+        const World& b = pausing.world();
+        CHECK(steady.phase() == pausing.phase());
+        CHECK(a.timeLeft() == b.timeLeft() && a.alpha() == b.alpha());
+        CHECK(a.player().center().x == b.player().center().x);
+        CHECK(a.player().center().y == b.player().center().y);
+        CHECK(a.player().health() == b.player().health());
+        CHECK(a.player().isSwinging() == b.player().isSwinging());
+        CHECK(a.enemies().size() == b.enemies().size() && a.shots().size() == b.shots().size());
+        for (std::size_t e = 0; e < a.enemies().size(); ++e) {
+            CHECK(a.enemies()[e].center().x == b.enemies()[e].center().x);
+            CHECK(a.enemies()[e].health() == b.enemies()[e].health());
+            sawDash = sawDash || a.enemies()[e].isDashing();
+        }
+        sawShot = sawShot || !a.shots().empty();
+    }
+    CHECK(sawShot && sawDash);
+    CHECK(steady.phase() != Campaign::Phase::Playing);  // the fight had an end, too
+}
+
+// The pause lies over whatever was on screen, and nothing behind it can be pressed.
+void testPauseOnEveryScreen() {
+    const auto checkPause = [](Campaign& campaign) {
+        const Campaign::Phase before = campaign.phase();
+        const int level = campaign.levelNumber();
+        campaign.togglePause();
+        campaign.start();
+        campaign.choose(Upgrade::Health);
+        campaign.retryLevel();
+        campaign.newGame();
+        CHECK(campaign.phase() == Campaign::Phase::Paused);
+        campaign.togglePause();
+        CHECK(campaign.phase() == before && campaign.levelNumber() == level);
+
+        Campaign leaving = campaign;  // a copy, so that the original can go on
+        leaving.togglePause();
+        leaving.backToMenu();
+        CHECK(leaving.phase() == Campaign::Phase::Menu);
+    };
+
+    Campaign campaign = threeLevels();
+    checkPause(campaign);
+    standStill(campaign);
+    CHECK(campaign.phase() == Campaign::Phase::Dead);
+    checkPause(campaign);
+
+    campaign.retryLevel();
+    fight(campaign);
+    CHECK(campaign.phase() == Campaign::Phase::ChoosingUpgrade);
+    checkPause(campaign);
+    campaign.choose(Upgrade::Damage);
+    fight(campaign);
+    campaign.choose(Upgrade::Damage);
+    fight(campaign);
+    CHECK(campaign.phase() == Campaign::Phase::Won);
+    checkPause(campaign);
+
+    Campaign slow = started({parse("time 1\n" + kFarSlime)});
+    standStill(slow);
+    CHECK(slow.phase() == Campaign::Phase::TimeUp);
+    checkPause(slow);
+}
+
+void testBackToMenuStartsOver() {
+    Campaign campaign = threeLevels();
+    fight(campaign);
+    campaign.choose(Upgrade::Health);
+    fight(campaign);
+    campaign.choose(Upgrade::Damage);
+    campaign.backToMenu();  // only from the pause
+    CHECK(campaign.phase() == Campaign::Phase::Playing && campaign.levelNumber() == 3);
+
+    campaign.togglePause();
+    campaign.backToMenu();
+    CHECK(campaign.phase() == Campaign::Phase::Menu && campaign.levelNumber() == 1);
+
+    campaign.start();
+    CHECK(campaign.phase() == Campaign::Phase::Playing);  // not still paused
+    CHECK(campaign.world().map().width() == 7 && campaign.world().enemies().size() == 1);
+    CHECK(campaign.world().player().health() == kPlayerBase.maxHealth);
+    CHECK(campaign.world().player().maxHealth() == kPlayerBase.maxHealth);
+    CHECK(campaign.world().player().damage() == kPlayerBase.damage);
+    CHECK(campaign.world().enemies()[0].maxHealth() == kEnemyBase.maxHealth);
+    CHECK(campaign.world().enemies()[0].damage() == kEnemyBase.damage);
+
+    fight(campaign);
+    campaign.choose(Upgrade::Damage);  // the only upgrade now: the old ones are forgotten
+    CHECK(campaign.world().player().maxHealth() == kPlayerBase.maxHealth);
+    CHECK(campaign.world().player().damage() == kPlayerBase.damage + 1);
+}
+
 std::string campaignError(std::vector<TileMap> levels) {
     try {
         const Campaign campaign(std::move(levels));
@@ -1796,10 +1941,9 @@ void testTimeUpFreezesTheWorld() {
     CHECK(near(world.player().center().x, before + Player::kMaxSpeed * kDt));
 }
 
-// The slime is too far away to notice anybody. So waiting before the fight only moves
+// kFarSlime is too far away to notice anybody. So waiting before the fight only moves
 // the whole fight to later, and it can be made to end on any step.
-const std::string kFarSlime = "###########\n#@.......s#\n###########\n";
-
+//
 // Waits, then walks at the slime, with or without swinging, until the level is over.
 // Returns how many steps that took.
 int playAfterWaiting(Campaign& campaign, int wait, bool swings) {
@@ -1816,17 +1960,17 @@ int playAfterWaiting(Campaign& campaign, int wait, bool swings) {
 void testKillOnTheLastStepCounts() {
     for (const bool swings : {true, false}) {
         const Campaign::Phase ending = swings ? Campaign::Phase::Won : Campaign::Phase::Dead;
-        Campaign noLimit({parse(kFarSlime)});
+        Campaign noLimit = started({parse(kFarSlime)});
         const int fightSteps = playAfterWaiting(noLimit, 0, swings);
         CHECK(noLimit.phase() == ending);
 
         constexpr int kLimitSteps = 20 * 60;
-        Campaign inTime({parse("time 20\n" + kFarSlime)});
+        Campaign inTime = started({parse("time 20\n" + kFarSlime)});
         CHECK(playAfterWaiting(inTime, kLimitSteps - fightSteps, swings) == kLimitSteps);
         CHECK(inTime.world().isTimeUp());  // both at once
         CHECK(inTime.phase() == ending);
 
-        Campaign tooLate({parse("time 20\n" + kFarSlime)});
+        Campaign tooLate = started({parse("time 20\n" + kFarSlime)});
         CHECK(playAfterWaiting(tooLate, kLimitSteps - fightSteps + 1, swings) == kLimitSteps);
         CHECK(tooLate.phase() == Campaign::Phase::TimeUp);
     }
@@ -1834,7 +1978,7 @@ void testKillOnTheLastStepCounts() {
 
 void testClockStopsWhenTheLevelIsOver() {
     for (const bool swings : {true, false}) {
-        Campaign campaign({parse("time 60\n" + kFarSlime)});
+        Campaign campaign = started({parse("time 60\n" + kFarSlime)});
         playAfterWaiting(campaign, 0, swings);
         const float left = campaign.world().timeLeft();
         CHECK(left > 0);
@@ -1844,8 +1988,8 @@ void testClockStopsWhenTheLevelIsOver() {
 }
 
 void testRetryAfterTimeUp() {
-    Campaign campaign({parse("#######\n#@s...#\n#######\n"),
-                       parse(std::string("time 2\n") + kSlimeNextDoor)});
+    Campaign campaign = started({parse("#######\n#@s...#\n#######\n"),
+                                 parse(std::string("time 2\n") + kSlimeNextDoor)});
     fight(campaign);
     campaign.choose(Upgrade::Damage);
     standStill(campaign);
@@ -2078,6 +2222,10 @@ int main() {
     testRetryKeepsLevelAndUpgrades();
     testButtonsOnlyWorkOnTheirScreen();
     testClearedLevelIsFrozen();
+    testGameBeginsInMenu();
+    testPauseChangesNothing();
+    testPauseOnEveryScreen();
+    testBackToMenuStartsOver();
     testCampaignRejectsBadLevels();
     testCountdown();
     testTimeUpFreezesTheWorld();

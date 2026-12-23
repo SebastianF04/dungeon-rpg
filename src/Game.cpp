@@ -26,6 +26,7 @@ constexpr Color kCharger{226, 92, 64, 255};
 constexpr Color kSpitter{236, 104, 172, 255};
 constexpr Color kShot{255, 150, 210, 255};
 constexpr Color kWarning{255, 196, 64, 255};
+constexpr Color kCard{34, 30, 48, 255};
 
 Vector2 toRaylib(Vec2 v) { return {v.x, v.y}; }
 
@@ -170,12 +171,27 @@ constexpr int kCardHeight = 170;
 
 // One choice on the upgrade screen. The two lines say what it does to each side.
 void drawCard(int x, int y, const char* title, Color color, const char* you, const char* slimes) {
-    DrawRectangle(x, y, kCardWidth, kCardHeight, Color{34, 30, 48, 255});
+    DrawRectangle(x, y, kCardWidth, kCardHeight, kCard);
     DrawRectangleLinesEx({static_cast<float>(x), static_cast<float>(y), kCardWidth, kCardHeight}, 3.0f,
                          color);
     DrawText(title, x + 20, y + 20, 30, color);
     DrawText(you, x + 20, y + 78, 20, RAYWHITE);
     DrawText(slimes, x + 20, y + 116, 20, kWarning);
+}
+
+// The menu and the pause screen both have two options, one above the other.
+Rectangle optionBox(int option) {
+    constexpr int kWidth = 380;
+    constexpr int kHeight = 64;
+    const int top = GetScreenHeight() / 2 - 50 + option * (kHeight + 18);
+    return {static_cast<float>((GetScreenWidth() - kWidth) / 2), static_cast<float>(top), kWidth, kHeight};
+}
+
+void drawOption(int option, const char* text, bool marked) {
+    const Rectangle box = optionBox(option);
+    DrawRectangleRec(box, marked ? kPlayerBody : kCard);
+    DrawRectangleLinesEx(box, 3.0f, marked ? kPlayerBody : kWallTop);
+    drawCenteredText(text, static_cast<int>(box.y) + 17, 30, marked ? kEye : RAYWHITE);
 }
 
 // Keeps the view inside the map on one axis, or centres a map smaller than it.
@@ -198,12 +214,45 @@ PlayerInput Game::readKeyboard() {
     return input;
 }
 
+// The keys and the mouse on the menu and the pause screen. The bottom option of both
+// closes the game. True if the player chose the top one.
+bool Game::choseTopOption() {
+    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) marked_ = 0;
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) marked_ = std::min(marked_ + 1, 1);
+
+    bool chosen = IsKeyPressed(KEY_ENTER);
+    const bool clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    const Vector2 moved = GetMouseDelta();
+    for (const int option : {0, 1}) {
+        if (!CheckCollisionPointRec(GetMousePosition(), optionBox(option))) continue;
+        // A mouse that lies still must not take the mark back from the keys.
+        if (clicked || moved.x != 0 || moved.y != 0) marked_ = option;
+        if (clicked) chosen = true;
+    }
+
+    if (chosen && marked_ == 1) quit_ = true;
+    return chosen && marked_ == 0;
+}
+
 void Game::handleKeys() {
-    if (IsKeyPressed(KEY_TAB)) debug_ = !debug_;
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        campaign_.togglePause();
+        // The pause opens with nothing marked: both options end the playthrough, so a stray
+        // Enter must not choose one.
+        marked_ = inMenu() ? 0 : -1;
+        return;
+    }
+    if (IsKeyPressed(KEY_TAB) && !inMenu()) debug_ = !debug_;
 
     // Never Space: a player still mashing attack would skip the screen.
     const bool again = IsKeyPressed(KEY_R) || IsKeyPressed(KEY_ENTER);
     switch (campaign_.phase()) {
+        case Campaign::Phase::Menu:
+            if (choseTopOption()) campaign_.start();
+            break;
+        case Campaign::Phase::Paused:
+            if (choseTopOption()) campaign_.backToMenu();
+            break;
         case Campaign::Phase::Playing: break;
         case Campaign::Phase::Dead:
         case Campaign::Phase::TimeUp:
@@ -244,16 +293,25 @@ void Game::draw() const {
     drawPlayer();
     drawEnemyAttacks();
     drawShots();
-    if (debug_) drawDebugWorld();
+    if (debug_ && !inMenu()) drawDebugWorld();
     EndMode2D();
 
+    if (inMenu()) {
+        drawMenuScreen();  // without the hearts and the rest
+        return;
+    }
     drawHearts();
     drawLevelStatus();
     if (debug_) drawDebugText();
     switch (campaign_.phase()) {
+        case Campaign::Phase::Menu: break;  // drawn above
+        case Campaign::Phase::Paused:
+            drawCountdown();
+            drawPauseScreen();
+            break;
         case Campaign::Phase::Playing:
             drawCountdown();
-            DrawText("WASD / arrows: move    Space: attack    Tab: debug    Esc: quit", 12,
+            DrawText("WASD / arrows: move    Space: attack    Tab: debug    Esc: pause", 12,
                      GetScreenHeight() - 28, 18, Fade(RAYWHITE, 0.7f));
             break;
         case Campaign::Phase::Dead: drawDeathScreen(); break;
@@ -431,18 +489,38 @@ void Game::drawCountdown() const {
                      kTop + 6, fontSize, RAYWHITE);
 }
 
+void Game::drawMenuScreen() const {
+    drawBackdrop({12, 10, 24, 200});
+    const int middle = GetScreenHeight() / 2;
+    drawCenteredText("Dungeon", middle - 180, 84, kPlayerBody);
+    drawOption(0, "Start", marked_ == 0);
+    drawOption(1, "Exit", marked_ == 1);
+    drawCenteredText("Up / Down and Enter, or the mouse", GetScreenHeight() - 40, 18,
+                     Fade(RAYWHITE, 0.7f));
+}
+
+void Game::drawPauseScreen() const {
+    drawBackdrop({12, 10, 24, 200});
+    const int middle = GetScreenHeight() / 2;
+    drawCenteredText("Paused", middle - 162, 60, RAYWHITE);
+    drawCenteredText("Esc: continue", middle - 96, 24, kWarning);
+    drawOption(0, "Go back to the menu", marked_ == 0);
+    drawOption(1, "Quit", marked_ == 1);
+    drawCenteredText("Either way, you start again at level 1", middle + 116, 18, RAYWHITE);
+}
+
 void Game::drawDeathScreen() const {
     drawBackdrop({40, 6, 14, 190});
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("You died", middle - 70, 72, kHeart);
-    drawCenteredText("R or Enter: try again    Esc: quit", middle + 24, 24, RAYWHITE);
+    drawCenteredText("R or Enter: try again    Esc: menu or quit", middle + 24, 24, RAYWHITE);
 }
 
 void Game::drawTimeUpScreen() const {
     drawBackdrop({48, 32, 6, 190});
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("Time's up", middle - 70, 72, kWarning);
-    drawCenteredText("R or Enter: try again    Esc: quit", middle + 24, 24, RAYWHITE);
+    drawCenteredText("R or Enter: try again    Esc: menu or quit", middle + 24, 24, RAYWHITE);
 }
 
 void Game::drawUpgradeScreen() const {
@@ -475,14 +553,14 @@ void Game::drawWinScreen() const {
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("You won!", middle - 90, 72, kWarning);
     drawCenteredText(TextFormat("All %d levels cleared", campaign_.levelCount()), middle, 28, RAYWHITE);
-    drawCenteredText("R or Enter: play again    Esc: quit", middle + 50, 24, RAYWHITE);
+    drawCenteredText("R or Enter: play again    Esc: menu or quit", middle + 50, 24, RAYWHITE);
 }
 
 void Game::drawDebugText() const {
     const Player& player = world().player();
     const Vec2 pos = player.center();
     const Vec2 vel = player.velocity();
-    const int top = GetScreenHeight() - 130;  // no screen draws here, even in a small window
+    const int top = GetScreenHeight() - 130;  // clear of every screen but the note on the pause
     DrawRectangle(8, top, 300, 96, Fade(BLACK, 0.7f));
     DrawText(TextFormat("%d fps  %.2f ms", GetFPS(), static_cast<double>(GetFrameTime()) * 1000.0),
              16, top + 8, 18, GREEN);
