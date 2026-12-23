@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width">
+    <meta name="description" content="A small top-down action RPG in C++ and raylib, playable in the browser.">
+    <title>Dungeon</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #100e18; color: #f5f5f5; font: 18px system-ui, sans-serif; }
+        /* The game fills the window but is never smaller than 760 x 480: then it is shrunk. */
+        canvas { position: fixed; inset: 0; margin: auto; max-width: 100vw; max-height: 100vh; outline: none; image-rendering: pixelated; }
+        /* Shrinking has to blend pixels. Leaving some out would break the letters. */
+        @media (max-width: 759px), (max-height: 479px) { canvas { image-rendering: auto; } }
+        #message, #phone { position: fixed; inset: 0; display: grid; place-content: center; padding: 2em; text-align: center; }
+        #source { position: fixed; right: 14px; bottom: 10px; font-size: 15px; color: #f5f5f5; opacity: 0.7; }
+        /* In a narrow window the link would cover the list of keys. */
+        @media (max-width: 860px) { #source { display: none; } }
+        /* Phones and tablets have no keys to play with. */
+        #phone { display: none; background: #100e18; }
+        @media (hover: none) and (pointer: coarse) { #phone { display: grid; } }
+    </style>
+</head>
+<body>
+    <p id="message">Loading...</p>
+    <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+    <a id="source" href="https://github.com/SebastianF04/dungeon-rpg" target="_blank">Source code</a>
+    <div id="phone">
+        <p>Dungeon is played with a keyboard. Open this page on a computer to play.</p>
+        <p><a style="color: #ecb25c" href="https://github.com/SebastianF04/dungeon-rpg">See what it looks like</a></p>
+    </div>
+    <script>
+        const canvas = document.getElementById('canvas');
+        const message = document.getElementById('message');
+
+        const showFailure = () => {
+            message.textContent = 'The game could not start. Try to reload the page, or use another browser.';
+        };
+        addEventListener('error', showFailure, true);
+
+        // Emscripten looks here for the canvas and tells us how the game is doing.
+        var Module = {
+            canvas,
+            postRun: () => {  // main has set up the game, or failed and changed the message
+                if (message.textContent !== 'Loading...') return;
+                message.remove();
+                canvas.focus();
+            },
+            printErr: (text) => {  // errors are only written if the game could not start
+                console.error(text);
+                showFailure();
+            },
+        };
+
+        // A click on the link or beside the game must not take the keyboard away from the game.
+        addEventListener('mousedown', (event) => {
+            if (event.target !== canvas) event.preventDefault();
+        });
+
+        // Browsers keep a page silent until the player does something. raylib's sound waits for
+        // a click, so without this a player who only uses the keyboard would never hear anything.
+        addEventListener('keydown', () => {
+            for (const device of window.miniaudio?.devices ?? []) device?.webaudio?.resume();
+        });
+
+        // On a Mac, browsers don't report a key that is let go while Cmd is down, so the player
+        // would walk on alone. Cmd lets go of all keys here, just like leaving the window does,
+        // and shortcuts like Cmd+M don't reach the game.
+        addEventListener('keydown', (event) => {
+            if (!event.metaKey) return;
+            event.stopImmediatePropagation();
+            dispatchEvent(new Event('blur'));
+        }, true);
+
+        // The game looks at the mouse once per frame and would miss a click that is shorter than
+        // that, like a tap on a trackpad. So it hears of every release 50 ms later.
+        addEventListener('mouseup', (event) => {
+            if (!event.isTrusted) return;  // our own delayed one
+            event.stopImmediatePropagation();
+            setTimeout(() => canvas.dispatchEvent(new MouseEvent('mouseup', event)), 50);
+        }, true);
+    </script>
+    {{{ SCRIPT }}}
+</body>
+</html>

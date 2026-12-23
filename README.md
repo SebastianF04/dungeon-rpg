@@ -2,6 +2,8 @@
 
 A small top-down action RPG in C++20 and [raylib](https://www.raylib.com) 6.2. 
 
+**[Play it in your browser](https://sebastianf04.github.io/dungeon-rpg/)** (it needs a keyboard)
+
 ![Dodging a charger, choosing an upgrade and fighting a spitter](docs/gameplay.gif)
 
 There are three levels, each harder than the last. Kill every slime before the time
@@ -23,7 +25,11 @@ downloads raylib into `third_party/` if it isn't there.
 ```
 make run     # build and play
 make test    # logic tests with address and undefined-behaviour sanitizers
+make web     # the browser version, into build/web (needs Emscripten 5.0.3)
 ```
+
+Browsers don't run that page straight from the disk. Serve it with
+`python3 -m http.server --directory build/web`, then open `http://localhost:8000`.
 
 | Key | What it does |
 |---|---|
@@ -33,7 +39,7 @@ make test    # logic tests with address and undefined-behaviour sanitizers
 | R or Enter | Retry the level after dying or running out of time (you keep your upgrades), or start again after winning |
 | M | Mute or unmute |
 | Tab | Show or hide the debug overlay, with every slime's state and route, and its aim while it warns |
-| Esc | Pause, or continue. On the pause screen you can go back to the menu or quit |
+| Esc | Pause, or continue. On the pause screen you can go back to the menu or, outside the browser, quit |
 | Up, Down and Enter, or the mouse | Choose in the menu and on the pause screen |
 
 
@@ -55,10 +61,14 @@ make test    # logic tests with address and undefined-behaviour sanitizers
 | `src/Collision` | Moves a box through the map, stops at solid tiles |
 | `src/TileMap` | Loads and queries the tile grid |
 | `src/FixedTimestep.h` | Converts frame time into fixed 60 Hz steps |
+| `web/page.html` | The page around the game in the browser |
 | `assets/maps/level1.txt` to `level3.txt` | The levels: `#` wall, `.` floor, `~` water, `@` player, `s` slime, `S` sword slime, `c` charger, `p` spitter. A first line like `time 90` sets the time limit in seconds |
 
 - **Game logic never includes raylib.** Only `main` and `Game` do, so everything
   else is tested without a window.
+- **The browser runs the same code.** Emscripten compiles it to WebAssembly. Two things differ:
+  the browser calls the game for every frame, because an endless loop would freeze the page, and
+  there is no Exit or Quit, because a page can't close itself.
 - **Fixed 60 Hz simulation.** Movement is the same at any frame rate. Drawing
   blends between the last two steps to stay smooth.
 - **Collision resolves X, then Y.** That gives wall sliding, and checking each

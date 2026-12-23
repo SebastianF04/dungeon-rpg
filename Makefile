@@ -1,5 +1,6 @@
 # make        build the game        make test   run the logic tests (no window)
 # make run    build and play        make clean  delete build output
+# make web    build the version for browsers into build/web (needs Emscripten)
 # Paths are relative on purpose: make cannot handle spaces in absolute paths.
 
 # Oldest macOS the game runs on. Otherwise it would need this Mac's version.
@@ -22,7 +23,7 @@ APP   := main Game
 GAME_OBJS := $(patsubst %,build/game/%.o,$(LOGIC) $(APP))
 TEST_OBJS := $(patsubst %,build/test/%.o,$(LOGIC) tests)
 
-.PHONY: all run test clean
+.PHONY: all run test web clean
 all: build/dungeon
 
 run: build/dungeon
@@ -50,7 +51,23 @@ build/test/%.o: tests/%.cpp
 	$(CXX) $(CXXFLAGS) $(SAN) -Isrc -c $< -o $@
 
 $(RAYLIB)/include/raylib.h:
-	./scripts/fetch_raylib.sh
+	./scripts/fetch_raylib.sh macos
+
+# The same code for browsers. The page around the game is web/page.html.
+RAYLIB_WEB  := third_party/raylib-web
+WEB_SOURCES := $(patsubst %,src/%.cpp,$(LOGIC) $(APP))
+
+web: build/web/index.html
+
+build/web/index.html: $(WEB_SOURCES) $(wildcard src/*.h assets/maps/*.txt) web/page.html \
+                      | $(RAYLIB_WEB)/include/raylib.h
+	@mkdir -p $(@D)
+	em++ -std=c++20 -O2 $(WARN) -isystem $(RAYLIB_WEB)/include $(WEB_SOURCES) \
+	  $(RAYLIB_WEB)/lib/libraylib.web.a -sUSE_GLFW=3 \
+	  --embed-file assets --shell-file web/page.html -o $@
+
+$(RAYLIB_WEB)/include/raylib.h:
+	./scripts/fetch_raylib.sh web
 
 clean:
 	rm -rf build

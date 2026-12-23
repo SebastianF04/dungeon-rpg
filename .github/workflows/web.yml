@@ -1,0 +1,39 @@
+# Builds the browser version after every push to main and puts it on GitHub Pages.
+# Needs one setting, made once by hand: Settings > Pages > Source: GitHub Actions.
+name: Web version
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Two pushes in a row must not publish at the same time.
+concurrency: pages
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 --branch 5.0.3 https://github.com/emscripten-core/emsdk ~/emsdk
+          ~/emsdk/emsdk install 5.0.3
+          ~/emsdk/emsdk activate 5.0.3
+      - name: Build
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          make web
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: build/web
+      - id: deploy
+        uses: actions/deploy-pages@v5

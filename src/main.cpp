@@ -6,6 +6,10 @@
 #include <string_view>
 #include <vector>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 namespace {
 
 // Found relative to the executable, so any working directory is fine: beside it
@@ -52,12 +56,21 @@ void runSmokeTest(Game& game) {
     TakeScreenshot("smoke-death.png");
 }
 
+void runFrame(Game& game) {
+    game.handleKeys();
+    game.update(static_cast<double>(GetFrameTime()), Game::readKeyboard());
+    drawFrame(game);
+}
+
 void runGame(Game& game) {
-    while (!WindowShouldClose() && !game.wantsToQuit()) {
-        game.handleKeys();
-        game.update(static_cast<double>(GetFrameTime()), Game::readKeyboard());
-        drawFrame(game);
-    }
+#ifdef __EMSCRIPTEN__
+    // A loop that never ends would freeze the web page, so the browser calls runFrame itself,
+    // once for every picture it shows. This call does not come back. It leaves main by throwing
+    // a JavaScript exception, which skips all C++ clean-up, so `game` stays alive.
+    emscripten_set_main_loop_arg([](void* data) { runFrame(*static_cast<Game*>(data)); }, &game, 0, true);
+#else
+    while (!WindowShouldClose() && !game.wantsToQuit()) runFrame(game);
+#endif
 }
 
 }  // namespace

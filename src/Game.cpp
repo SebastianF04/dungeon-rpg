@@ -182,7 +182,18 @@ void drawCard(int x, int y, const char* title, Color color, const char* you, con
     DrawText(slimes, x + 20, y + 116, 20, kWarning);
 }
 
-// The menu and the pause screen both have two options, one above the other.
+// The menu and the pause screen both have two options, one above the other. The bottom one
+// closes the game. A web page can't close itself, so in a browser there is only the top one.
+#ifdef __EMSCRIPTEN__
+constexpr int kOptions = 1;
+constexpr const char* kMenuKeys = "Enter or click to start";
+constexpr const char* kLeaveKey = "Esc: menu";
+#else
+constexpr int kOptions = 2;
+constexpr const char* kMenuKeys = "Up / Down and Enter, or the mouse";
+constexpr const char* kLeaveKey = "Esc: menu or quit";
+#endif
+
 Rectangle optionBox(int option) {
     constexpr int kWidth = 380;
     constexpr int kHeight = 64;
@@ -257,7 +268,7 @@ PlayerInput Game::readKeyboard() {
 // closes the game. True if the player chose the top one.
 bool Game::choseTopOption() {
     if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) marked_ = 0;
-    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) marked_ = std::min(marked_ + 1, 1);
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) marked_ = std::min(marked_ + 1, kOptions - 1);
 
     // The click that brings the window back from behind another one must not choose anything.
     // It can come a few frames before or after the focus does.
@@ -265,7 +276,7 @@ bool Game::choseTopOption() {
     const bool clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && focusedFrames_ > kFocusFrames;
     bool chosen = IsKeyPressed(KEY_ENTER);
     const Vector2 moved = GetMouseDelta();
-    for (const int option : {0, 1}) {
+    for (int option = 0; option < kOptions; ++option) {
         if (!CheckCollisionPointRec(GetMousePosition(), optionBox(option))) continue;
         // A mouse that lies still must not take the mark back from the keys.
         if (clicked || moved.x != 0 || moved.y != 0) marked_ = option;
@@ -549,8 +560,8 @@ void Game::drawMenuScreen() const {
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("Dungeon", middle - 180, 84, kPlayerBody);
     drawOption(0, "Start", marked_ == 0);
-    drawOption(1, "Exit", marked_ == 1);
-    drawCenteredText(TextFormat("Up / Down and Enter, or the mouse    %s", muteHint()),
+    if (kOptions > 1) drawOption(1, "Exit", marked_ == 1);
+    drawCenteredText(TextFormat("%s    %s", kMenuKeys, muteHint()),
                      GetScreenHeight() - 40, 18, Fade(RAYWHITE, 0.7f));
 }
 
@@ -560,22 +571,23 @@ void Game::drawPauseScreen() const {
     drawCenteredText("Paused", middle - 162, 60, RAYWHITE);
     drawCenteredText(TextFormat("Esc: continue    %s", muteHint()), middle - 96, 24, kWarning);
     drawOption(0, "Go back to the menu", marked_ == 0);
-    drawOption(1, "Quit", marked_ == 1);
-    drawCenteredText("Either way, you start again at level 1", middle + 116, 18, RAYWHITE);
+    if (kOptions > 1) drawOption(1, "Quit", marked_ == 1);
+    const int below = static_cast<int>(optionBox(kOptions).y);  // where one more option would be
+    drawCenteredText("If you leave, you start again at level 1", below, 18, RAYWHITE);
 }
 
 void Game::drawDeathScreen() const {
     drawBackdrop({40, 6, 14, 190});
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("You died", middle - 70, 72, kHeart);
-    drawCenteredText("R or Enter: try again    Esc: menu or quit", middle + 24, 24, RAYWHITE);
+    drawCenteredText(TextFormat("R or Enter: try again    %s", kLeaveKey), middle + 24, 24, RAYWHITE);
 }
 
 void Game::drawTimeUpScreen() const {
     drawBackdrop({48, 32, 6, 190});
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("Time's up", middle - 70, 72, kWarning);
-    drawCenteredText("R or Enter: try again    Esc: menu or quit", middle + 24, 24, RAYWHITE);
+    drawCenteredText(TextFormat("R or Enter: try again    %s", kLeaveKey), middle + 24, 24, RAYWHITE);
 }
 
 void Game::drawUpgradeScreen() const {
@@ -608,7 +620,7 @@ void Game::drawWinScreen() const {
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("You won!", middle - 90, 72, kWarning);
     drawCenteredText(TextFormat("All %d levels cleared", campaign_.levelCount()), middle, 28, RAYWHITE);
-    drawCenteredText("R or Enter: play again    Esc: menu or quit", middle + 50, 24, RAYWHITE);
+    drawCenteredText(TextFormat("R or Enter: play again    %s", kLeaveKey), middle + 50, 24, RAYWHITE);
 }
 
 void Game::drawDebugText() const {
