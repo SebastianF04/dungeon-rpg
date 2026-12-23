@@ -1,6 +1,6 @@
 # Dungeon
 
-A small top-down action RPG in C++20 and [raylib](https://www.raylib.com) 6.2. In progress.
+A small top-down action RPG in C++20 and [raylib](https://www.raylib.com) 6.2. 
 
 ![Dodging a charger, choosing an upgrade and fighting a spitter](docs/gameplay.gif)
 
