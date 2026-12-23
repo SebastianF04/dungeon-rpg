@@ -25,6 +25,7 @@ Enemy::Attack Enemy::attackOf(EnemyKind kind) {
 
 void Enemy::update(Rect target, const TileMap& map, float dt) {
     previousCenter_ = this->center();
+    previousState_ = state_;
     lookForPlayer(centerOf(target), map, dt);
 
     if (state_ == State::Chase) {

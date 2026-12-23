@@ -1,7 +1,10 @@
 #include "Game.h"
 
+#include "Sounds.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <utility>
 
 namespace {
@@ -208,6 +211,38 @@ float clampView(float target, float viewSize, float mapSize) {
 
 Game::Game(std::vector<TileMap> levels) : campaign_(std::move(levels)) {}
 
+void Game::openSound() {
+    InitAudioDevice();
+    if (!IsAudioDeviceReady()) return;
+    for (std::size_t i = 0; i < sounds_.size(); ++i) {
+        std::vector<float> samples = makeSound(static_cast<Event>(i));
+        // raylib copies the samples, so they can go when this ends.
+        sounds_[i] = LoadSoundFromWave({.frameCount = static_cast<unsigned int>(samples.size()),
+                                        .sampleRate = kSampleRate,
+                                        .sampleSize = 32,  // bits: a float
+                                        .channels = 1,
+                                        .data = samples.data()});
+    }
+}
+
+void Game::closeSound() {
+    for (const Sound& sound : sounds_) UnloadSound(sound);
+    CloseAudioDevice();
+}
+
+void Game::play(Event event) const {
+    const Sound& sound = sounds_[static_cast<std::size_t>(event)];
+    // Your own sword sounds a little higher or lower every time, because you hear it so often.
+    if (event == Event::PlayerSwing || event == Event::SlimeHit) {
+        SetSoundPitch(sound, static_cast<float>(GetRandomValue(92, 108)) / 100.0f);
+    }
+    PlaySound(sound);
+}
+
+void Game::update(double frameSeconds, const PlayerInput& input) {
+    for (const Event event : campaign_.update(frameSeconds, input)) play(event);
+}
+
 PlayerInput Game::readKeyboard() {
     PlayerInput input;
     if (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) input.move.x -= 1;
@@ -242,6 +277,19 @@ bool Game::choseTopOption() {
 }
 
 void Game::handleKeys() {
+    if (IsKeyPressed(KEY_TAB) && !inMenu()) debug_ = !debug_;
+    if (IsKeyPressed(KEY_M)) {
+        muted_ = !muted_;
+        SetMasterVolume(muted_ ? 0.0f : 1.0f);
+    }
+
+    const Campaign::Phase before = campaign_.phase();
+    changeScreen();
+    if (campaign_.phase() != before) play(Event::ScreenChanged);
+}
+
+// The keys and clicks that lead from one phase to another.
+void Game::changeScreen() {
     if (IsKeyPressed(KEY_ESCAPE)) {
         campaign_.togglePause();
         // The pause opens with nothing marked: both options end the playthrough, so a stray
@@ -249,7 +297,6 @@ void Game::handleKeys() {
         marked_ = inMenu() ? 0 : -1;
         return;
     }
-    if (IsKeyPressed(KEY_TAB) && !inMenu()) debug_ = !debug_;
 
     // Never Space: a player still mashing attack would skip the screen.
     const bool again = IsKeyPressed(KEY_R) || IsKeyPressed(KEY_ENTER);
@@ -318,8 +365,9 @@ void Game::draw() const {
             break;
         case Campaign::Phase::Playing:
             drawCountdown();
-            DrawText("WASD / arrows: move    Space: attack    Tab: debug    Esc: pause", 12,
-                     GetScreenHeight() - 28, 18, Fade(RAYWHITE, 0.7f));
+            DrawText(TextFormat("WASD / arrows: move    Space: attack    %s    Tab: debug    Esc: pause",
+                                muteHint()),
+                     12, GetScreenHeight() - 28, 18, Fade(RAYWHITE, 0.7f));
             break;
         case Campaign::Phase::Dead: drawDeathScreen(); break;
         case Campaign::Phase::TimeUp: drawTimeUpScreen(); break;
@@ -479,12 +527,12 @@ void Game::drawLevelStatus() const {
     drawRight(TextFormat("Slimes left: %d", static_cast<int>(world().enemies().size())), 40);
 }
 
-// The last ten seconds are larger and on red, and jump a little as each one starts.
+// The last seconds are larger and on red, and jump a little as each one starts.
 void Game::drawCountdown() const {
     if (world().map().timeLimit() == 0.0f) return;
     const float left = world().timeLeft();
     const int seconds = static_cast<int>(std::ceil(left));  // rounded up, so 0 means time is up
-    const bool hurry = seconds <= 10;
+    const bool hurry = seconds <= World::kLastSeconds;
     const bool jump = hurry && static_cast<float>(seconds) - left < 0.15f;
 
     constexpr int kTop = 8;
@@ -502,15 +550,15 @@ void Game::drawMenuScreen() const {
     drawCenteredText("Dungeon", middle - 180, 84, kPlayerBody);
     drawOption(0, "Start", marked_ == 0);
     drawOption(1, "Exit", marked_ == 1);
-    drawCenteredText("Up / Down and Enter, or the mouse", GetScreenHeight() - 40, 18,
-                     Fade(RAYWHITE, 0.7f));
+    drawCenteredText(TextFormat("Up / Down and Enter, or the mouse    %s", muteHint()),
+                     GetScreenHeight() - 40, 18, Fade(RAYWHITE, 0.7f));
 }
 
 void Game::drawPauseScreen() const {
     drawBackdrop({12, 10, 24, 200});
     const int middle = GetScreenHeight() / 2;
     drawCenteredText("Paused", middle - 162, 60, RAYWHITE);
-    drawCenteredText("Esc: continue", middle - 96, 24, kWarning);
+    drawCenteredText(TextFormat("Esc: continue    %s", muteHint()), middle - 96, 24, kWarning);
     drawOption(0, "Go back to the menu", marked_ == 0);
     drawOption(1, "Quit", marked_ == 1);
     drawCenteredText("Either way, you start again at level 1", middle + 116, 18, RAYWHITE);

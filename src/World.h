@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Enemy.h"
+#include "Event.h"
 #include "FixedTimestep.h"
 #include "Player.h"
 #include "Shot.h"
@@ -12,11 +13,14 @@
 // about raylib, so whole fights can be tested without a window.
 class World {
 public:
+    static constexpr int kLastSeconds = 10;  // the end of the time limit, when every second ticks
+
     explicit World(TileMap map, const Upgrades& upgrades = {});
 
     // Adds one frame of real time and runs the fixed steps that are due.
     // Does nothing once the player is dead or time is up: the world stays as it was.
-    void update(double frameSeconds, const PlayerInput& input);
+    // Returns what happened in those steps.
+    std::vector<Event> update(double frameSeconds, const PlayerInput& input);
 
     bool isCleared() const { return enemies_.empty(); }
     // Without a time limit, timeLeft() is 0 and time is never up.
@@ -39,6 +43,8 @@ private:
     void moveShots(float dt);
     void applySwordHits();
     void applyEnemyAttacks();
+    void reportEnemyAttacks();
+    void countDown();
 
     TileMap map_;
     Player player_;
@@ -49,4 +55,5 @@ private:
     // would add up rounding errors, and the time could end a step early or late.
     long stepsLeft_;
     bool attackQueued_ = false;  // pressed, but no step has seen it yet
+    std::vector<Event> events_;  // of the update that is running
 };

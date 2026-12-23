@@ -6,7 +6,8 @@
 // steps, so the game behaves the same at 30 and 144 fps.
 class FixedTimestep {
 public:
-    static constexpr double kStep = 1.0 / 60.0;
+    static constexpr int kStepsPerSecond = 60;
+    static constexpr double kStep = 1.0 / kStepsPerSecond;
     // After a long stall, drop time rather than run a burst of catch-up steps.
     static constexpr double kMaxFrame = 0.25;
 

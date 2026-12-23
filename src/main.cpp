@@ -80,7 +80,9 @@ int main(int argc, char** argv) {
         }
         SetExitKey(KEY_NULL);  // Esc pauses; without this it would close the window
         SetWindowMinSize(760, 480);  // the upgrade screen needs this much
+        game.openSound();
         smokeTest ? runSmokeTest(game) : runGame(game);
+        game.closeSound();
         CloseWindow();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());

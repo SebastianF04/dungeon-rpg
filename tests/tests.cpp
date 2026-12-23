@@ -2,9 +2,11 @@
 #include "Campaign.h"
 #include "Collision.h"
 #include "Enemy.h"
+#include "Event.h"
 #include "FixedTimestep.h"
 #include "Navigation.h"
 #include "Player.h"
+#include "Sounds.h"
 #include "TileMap.h"
 #include "World.h"
 
@@ -2103,6 +2105,142 @@ void testEverySlimeFindsTheSpawn() {
     }
 }
 
+// ---- Events and sounds ----
+
+using Events = std::vector<Event>;
+
+int countOf(const Events& events, Event event) {
+    return static_cast<int>(std::count(events.begin(), events.end(), event));
+}
+
+// Plays with everybody in one room and compares every step before and after: whatever
+// changed was reported exactly once, and nothing else was.
+void testEventsMatchTheFight() {
+    const TileMap room = parse(
+        "############\n#@.........#\n#....s.....#\n#..S....c..#\n#........p.#\n############\n");
+    std::vector<int> seen(kEventCount);
+    for (int round = 0; round < 40; ++round) {
+        World world(room);
+        for (int i = 0; i < 3600 && !world.player().isDead() && !world.isCleared(); ++i) {
+            const World before = world;
+            // Runs in circles, a different one each round, and swings all the time.
+            const float angle = static_cast<float>(i) * (0.015f + 0.004f * static_cast<float>(round));
+            const Events events = world.update(
+                kStep, {.move = {std::cos(angle), std::sin(angle)}, .attack = i % (5 + round) == 0});
+            for (const Event event : events) ++seen[static_cast<std::size_t>(event)];
+
+            const bool swings = world.player().isSwinging() && !before.player().isSwinging();
+            CHECK(countOf(events, Event::PlayerSwing) == (swings ? 1 : 0));
+            const bool hurt = world.player().health() < before.player().health();
+            CHECK(countOf(events, Event::PlayerHurt) == (hurt ? 1 : 0));
+            const std::size_t killed = before.enemies().size() - world.enemies().size();
+            CHECK(countOf(events, Event::SlimeKilled) == static_cast<int>(killed));
+            if (killed > 0) continue;  // the slimes don't line up with those of before
+
+            int hits = 0, warnings = 0, swordSwings = 0, dashes = 0, spits = 0;
+            for (std::size_t e = 0; e < world.enemies().size(); ++e) {
+                const Enemy& then = before.enemies()[e];
+                const Enemy& now = world.enemies()[e];
+                hits += now.health() < then.health();
+                warnings += now.isWindingUp() && !then.isWindingUp();
+                swordSwings += now.isSwinging() && !then.isSwinging();
+                dashes += now.isDashing() && !then.isDashing();
+                spits += now.isSpitting();
+            }
+            CHECK(countOf(events, Event::SlimeHit) == hits);
+            CHECK(countOf(events, Event::Warning) == warnings);
+            CHECK(countOf(events, Event::SlimeSwing) == swordSwings);
+            CHECK(countOf(events, Event::Dash) == dashes);
+            CHECK(countOf(events, Event::Spit) == spits);
+        }
+    }
+    for (int i = 0; i <= static_cast<int>(Event::Spit); ++i) CHECK(seen[static_cast<std::size_t>(i)] > 0);
+}
+
+// A fast frame may run no step and a slow one several. Either way nothing gets lost and
+// nothing is reported twice.
+void testEventsAtAnyFrameRate() {
+    World fast(parse(kBoxRoom));
+    CHECK(fast.update(kStep / 4, {.attack = true}).empty());  // no step yet
+    CHECK(fast.update(kStep, {}) == Events{Event::PlayerSwing});
+    CHECK(fast.update(kStep / 4, {}).empty());
+
+    World slow(parse("time 3\n" + kFarSlime));
+    CHECK(slow.update(kStep * 13, {.attack = true}) == Events{Event::PlayerSwing});
+    waitFor(slow, 0.7);
+    CHECK((slow.update(kStep * 13, {.attack = true}) == Events{Event::PlayerSwing, Event::Tick}));
+}
+
+void testLastSecondsTick() {
+    World world(parse("time 12\n" + kFarSlime));
+    std::vector<float> ticks;
+    while (!world.isTimeUp()) {
+        for (const Event event : world.update(kStep, {})) {
+            CHECK(event == Event::Tick);
+            ticks.push_back(world.timeLeft());
+        }
+    }
+    CHECK(world.update(1.0, {.attack = true}).empty());  // the time is up
+    CHECK(ticks.size() == World::kLastSeconds);
+    for (std::size_t i = 0; i < ticks.size(); ++i) {
+        CHECK(near(ticks[i], static_cast<float>(World::kLastSeconds) - static_cast<float>(i), 0.001f));
+    }
+
+    World noLimit(parse(kBoxRoom));
+    for (int i = 0; i < 1000; ++i) CHECK(noLimit.update(kStep, {}).empty());
+}
+
+// The end of a level is reported once, by the update that ends it, and then all is quiet.
+void testLevelEndIsReportedOnce() {
+    const auto lastEvents = [](Campaign& campaign, bool swings) {
+        Events events;
+        for (int i = 0; i < 3600 && campaign.phase() == Campaign::Phase::Playing; ++i) {
+            for (const Event event : {Event::LevelCleared, Event::LevelLost, Event::GameWon}) {
+                CHECK(countOf(events, event) == 0);  // not before it is over
+            }
+            const World& world = campaign.world();
+            const bool right = world.enemies()[0].center().x > world.player().center().x;
+            events = campaign.update(
+                kStep, {.move = {right ? 1.0f : -1.0f, 0}, .attack = swings});
+        }
+        CHECK(campaign.phase() != Campaign::Phase::Playing);
+        CHECK(campaign.update(1.0, {.attack = true}).empty());
+        campaign.togglePause();
+        CHECK(campaign.update(1.0, {.attack = true}).empty());
+        campaign.togglePause();
+        return events;
+    };
+
+    const std::string level = "#######\n#@s...#\n#######\n";
+    Campaign campaign({parse(level), parse(level)});
+    CHECK(campaign.update(1.0, {.attack = true}).empty());  // the menu
+    campaign.start();
+    CHECK((lastEvents(campaign, false) == Events{Event::PlayerHurt, Event::LevelLost}));
+    campaign.retryLevel();
+    CHECK((lastEvents(campaign, true) == Events{Event::PlayerSwing, Event::SlimeKilled, Event::LevelCleared}));
+    campaign.choose(Upgrade::Damage);
+    CHECK((lastEvents(campaign, true) == Events{Event::PlayerSwing, Event::SlimeKilled, Event::GameWon}));
+
+    Campaign slow = started({parse("time 1\n" + kFarSlime)});
+    CHECK(lastEvents(slow, false) == Events{Event::LevelLost});
+}
+
+void testEverySoundIsClean() {
+    std::vector<std::vector<float>> sounds;
+    for (int i = 0; i < kEventCount; ++i) {
+        const std::vector<float> sound = makeSound(static_cast<Event>(i));
+        CHECK(sound.size() > kSampleRate / 50 && sound.size() < 2 * kSampleRate);
+        if (sound.empty()) continue;
+        const auto louder = [](float a, float b) { return std::fabs(a) < std::fabs(b); };
+        const float peak = std::fabs(*std::max_element(sound.begin(), sound.end(), louder));
+        CHECK(peak > 0.05f && peak < 1.0f);  // can be heard, and is not cut off
+        CHECK(near(sound.front(), 0, 0.001f) && near(sound.back(), 0, 0.001f));  // or it clicks
+        CHECK(std::find(sounds.begin(), sounds.end(), sound) == sounds.end());   // like no other
+        CHECK(makeSound(static_cast<Event>(i)) == sound);  // the same every time
+        sounds.push_back(sound);
+    }
+}
+
 // ---- Time ----
 
 void testFixedTimestep() {
@@ -2234,6 +2372,11 @@ int main() {
     testRetryAfterTimeUp();
     testRealLevels();
     testEverySlimeFindsTheSpawn();
+    testEventsMatchTheFight();
+    testEventsAtAnyFrameRate();
+    testLastSecondsTick();
+    testLevelEndIsReportedOnce();
+    testEverySoundIsClean();
     testFixedTimestep();
 
     std::printf("%d checks, %d failed\n", checks, failures);

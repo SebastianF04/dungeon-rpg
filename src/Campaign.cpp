@@ -31,8 +31,14 @@ Campaign::Phase Campaign::phase() const {
     return world_.isTimeUp() ? Phase::TimeUp : Phase::Playing;
 }
 
-void Campaign::update(double frameSeconds, const PlayerInput& input) {
-    if (phase() == Phase::Playing) world_.update(frameSeconds, input);
+std::vector<Event> Campaign::update(double frameSeconds, const PlayerInput& input) {
+    if (phase() != Phase::Playing) return {};
+    std::vector<Event> events = world_.update(frameSeconds, input);
+    const Phase now = phase();
+    if (now == Phase::Dead || now == Phase::TimeUp) events.push_back(Event::LevelLost);
+    if (now == Phase::ChoosingUpgrade) events.push_back(Event::LevelCleared);
+    if (now == Phase::Won) events.push_back(Event::GameWon);
+    return events;
 }
 
 void Campaign::togglePause() {

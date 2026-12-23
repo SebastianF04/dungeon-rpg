@@ -77,6 +77,7 @@ public:
     bool isSwinging() const { return isAttacking(EnemyKind::SwordSlime); }
     bool isDashing() const { return isAttacking(EnemyKind::Charger); }
     bool isSpitting() const { return isAttacking(EnemyKind::Spitter); }  // for one step
+    bool changedState() const { return state_ != previousState_; }  // in the last step
     std::optional<Rect> swordHitbox() const;  // empty unless swinging
 
     // 0..1, for drawing.
@@ -117,6 +118,7 @@ private:
     Vec2 previousCenter_;
     int health_;
     State state_ = State::Chase;
+    State previousState_ = State::Chase;
     float stateLeft_ = 0.0f;  // seconds left in a timed state
     Vec2 aim_{0.0f, 1.0f};
     Vec2 knockback_;          // direction of the last hit

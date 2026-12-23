@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Event.h"
 #include "Stats.h"
 #include "TileMap.h"
 #include "World.h"
@@ -23,8 +24,9 @@ public:
     // can never disagree with it.
     Phase phase() const;
 
-    // Runs the current level. Does nothing unless the phase is Playing.
-    void update(double frameSeconds, const PlayerInput& input);
+    // Runs the current level and returns what happened. Does nothing unless the phase is
+    // Playing.
+    std::vector<Event> update(double frameSeconds, const PlayerInput& input);
 
     void togglePause();  // any phase but Menu: stops everything, or goes on as before
 

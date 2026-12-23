@@ -27,8 +27,8 @@ float World::timeLeft() const {
     return static_cast<float>(static_cast<double>(stepsLeft_) * FixedTimestep::kStep);
 }
 
-void World::update(double frameSeconds, const PlayerInput& input) {
-    if (isFrozen()) return;
+std::vector<Event> World::update(double frameSeconds, const PlayerInput& input) {
+    if (isFrozen()) return {};
 
     // A key press lasts one frame, but a fast frame may run no steps and a slow
     // one several. Keep the press until exactly one step has used it.
@@ -39,17 +39,24 @@ void World::update(double frameSeconds, const PlayerInput& input) {
         step({.move = input.move, .attack = attackQueued_});
         attackQueued_ = false;
     }
+    return std::exchange(events_, {});
 }
 
 void World::step(const PlayerInput& input) {
     constexpr float dt = static_cast<float>(FixedTimestep::kStep);
+    const int health = player_.health();
+    const bool wasSwinging = player_.isSwinging();
     player_.update(input, map_, dt);
+    if (player_.isSwinging() && !wasSwinging) events_.push_back(Event::PlayerSwing);
+
     for (Enemy& enemy : enemies_) enemy.update(player_.hitbox(), map_, dt);
     separateEnemies();
     moveShots(dt);
     applySwordHits();     // first, so a slime you hit this step can't hurt you
     applyEnemyAttacks();
-    if (stepsLeft_ > 0) --stepsLeft_;
+    reportEnemyAttacks();
+    if (player_.health() < health) events_.push_back(Event::PlayerHurt);
+    countDown();
 }
 
 // Slimes chasing together would end up in one spot and look like a single slime.
@@ -98,7 +105,12 @@ void World::applySwordHits() {
     const std::optional<Rect> sword = player_.swordHitbox();
     if (!sword) return;
     for (Enemy& enemy : enemies_) {
-        if (overlaps(*sword, enemy.hitbox())) enemy.takeHit(player_.damage(), player_.facing());
+        if (!overlaps(*sword, enemy.hitbox())) continue;
+        const int health = enemy.health();
+        enemy.takeHit(player_.damage(), player_.facing());
+        if (enemy.health() < health) {
+            events_.push_back(enemy.isDead() ? Event::SlimeKilled : Event::SlimeHit);
+        }
     }
     std::erase_if(enemies_, [](const Enemy& enemy) { return enemy.isDead(); });
     if (enemies_.empty()) shots_.clear();  // or one could still kill you after you have won
@@ -121,4 +133,23 @@ void World::applyEnemyAttacks() {
         const float distance = length(away);
         player_.takeHit(enemy.damage(), distance > 0.0f ? away * (1.0f / distance) : Vec2{});
     }
+}
+
+// After the sword: an attack that you stop on its very first step makes no sound.
+void World::reportEnemyAttacks() {
+    for (const Enemy& enemy : enemies_) {
+        if (!enemy.changedState()) continue;
+        if (enemy.isWindingUp()) events_.push_back(Event::Warning);
+        if (enemy.isSwinging()) events_.push_back(Event::SlimeSwing);
+        if (enemy.isDashing()) events_.push_back(Event::Dash);
+        if (enemy.isSpitting()) events_.push_back(Event::Spit);
+    }
+}
+
+void World::countDown() {
+    if (stepsLeft_ == 0) return;  // no time limit
+    --stepsLeft_;
+    const bool newSecond = stepsLeft_ % FixedTimestep::kStepsPerSecond == 0;
+    const long seconds = stepsLeft_ / FixedTimestep::kStepsPerSecond;
+    if (newSecond && seconds > 0 && seconds <= kLastSeconds) events_.push_back(Event::Tick);
 }
