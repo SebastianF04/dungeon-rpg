@@ -51,5 +51,6 @@ private:
     Campaign campaign_;
     bool debug_ = false;
     int marked_ = 0;  // option of the menu or the pause screen: 0 top, 1 bottom, -1 none yet
+    int focusedFrames_ = 0;  // since the window came to the front, on those two screens
     bool quit_ = false;
 };

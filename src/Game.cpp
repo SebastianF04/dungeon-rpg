@@ -194,6 +194,10 @@ void drawOption(int option, const char* text, bool marked) {
     drawCenteredText(text, static_cast<int>(box.y) + 17, 30, marked ? kEye : RAYWHITE);
 }
 
+// How long a click is ignored after the window came to the front: 0.2 s at 60 frames a second.
+// In frames, so that one very long frame can't use it all up.
+constexpr int kFocusFrames = 12;
+
 // Keeps the view inside the map on one axis, or centres a map smaller than it.
 float clampView(float target, float viewSize, float mapSize) {
     if (mapSize <= viewSize) return mapSize / 2;
@@ -220,8 +224,11 @@ bool Game::choseTopOption() {
     if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) marked_ = 0;
     if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) marked_ = std::min(marked_ + 1, 1);
 
+    // The click that brings the window back from behind another one must not choose anything.
+    // It can come a few frames before or after the focus does.
+    focusedFrames_ = IsWindowFocused() ? focusedFrames_ + 1 : 0;
+    const bool clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && focusedFrames_ > kFocusFrames;
     bool chosen = IsKeyPressed(KEY_ENTER);
-    const bool clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
     const Vector2 moved = GetMouseDelta();
     for (const int option : {0, 1}) {
         if (!CheckCollisionPointRec(GetMousePosition(), optionBox(option))) continue;
