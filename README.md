@@ -121,8 +121,3 @@ Browsers don't run that page straight from the disk. Serve it with
 - **Key presses are queued.** A fast frame may run no simulation step, so `World` keeps
   an attack press until exactly one step has used it.
 
-## AI assistance
-
-This game was made with AI assistance. I chose the features and rules, playtested each
-version, checked every line of code and decided what went in. Claude Code wrote code and
-tests to my direction.
